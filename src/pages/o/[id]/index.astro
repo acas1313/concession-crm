@@ -1,0 +1,312 @@
+---
+import App from "../../../layouts/App.astro";
+import {
+  applicationStatusLabel, CONFIDENCE_IDS, CONFIDENCES, CRITERIA, KIND_LABELS, LOG_KIND_IDS, LOG_KINDS, segmentLabel, STAGES,
+  territoryLabel, verificationLabel,
+} from "../../../lib/constants";
+import { all, batch, first, run, stmt } from "../../../lib/db";
+import { activity, getOpp, scoreStatement, setStage } from "../../../lib/opps";
+import { computeScore, parseRatings, type Ratings } from "../../../lib/scoring";
+import { getSettings } from "../../../lib/settings";
+import { listUsers } from "../../../lib/users";
+import { fmtDate, fmtRange, fmtWhen, isoDate, money, nowIso, place, relDay, str, telHref, text } from "../../../lib/util";
+
+const id = Astro.params.id ?? "";
+const user = Astro.locals.user;
+let opp = await getOpp(id);
+if (!opp) return Astro.redirect("/pipeline", 303);
+const [users, settings] = await Promise.all([listUsers(), getSettings()]);
+
+if (Astro.request.method === "POST") {
+  const form = await Astro.request.formData();
+  const action = form.get("_action");
+  let hash = "";
+  if (action === "quick") {
+    const stage = str(form.get("stage")) ?? opp.stage;
+    await setStage(id, stage, user);
+    const owner = str(form.get("owner"));
+    const ownerId = owner && users.some((u) => u.id === owner) ? owner : null;
+    if (ownerId !== opp.owner_id) {
+      await batch([
+        stmt("UPDATE opportunities SET owner_id = ?, updated_at = ? WHERE id = ?", ownerId, nowIso(), id),
+        activity({ opportunityId: id, companyId: opp.company_id, userId: user.id, kind: "edit", subject: `Owner: ${users.find((u) => u.id === ownerId)?.name ?? "nobody"}` }),
+      ]);
+    }
+  } else if (action === "next") {
+    await run("UPDATE opportunities SET next_action = ?, next_action_date = ?, updated_at = ? WHERE id = ?", str(form.get("next_action"), 300), isoDate(form.get("next_action_date")), nowIso(), id);
+  } else if (action === "log") {
+    const kind = str(form.get("kind")) ?? "note";
+    const body = text(form.get("body"));
+    if (body && LOG_KIND_IDS.includes(kind)) {
+      await activity({ opportunityId: id, companyId: opp.company_id, userId: user.id, kind, status: kind === "email_out" ? "sent" : null, body }).run();
+      // Logging a reply or a first email moves the lead along, so nobody has to remember to.
+      if (kind === "email_in" && ["new", "qualified", "contacted"].includes(opp.stage)) await setStage(id, "replied", user);
+      if (kind === "email_out" && ["new", "qualified"].includes(opp.stage)) await setStage(id, "contacted", user);
+    }
+    hash = "#timeline";
+  } else if (action === "score") {
+    const ratings: Ratings = {};
+    for (const c of CRITERIA) {
+      const raw = str(form.get(`r_${c.key}`));
+      const n = raw === null ? NaN : Number(raw);
+      if (Number.isInteger(n) && n >= 0 && n <= 10) ratings[c.key] = n;
+    }
+    const confidence = str(form.get("confidence"));
+    await batch([
+      scoreStatement(id, ratings, settings),
+      stmt("UPDATE opportunities SET confidence = ?, score_note = ? WHERE id = ?", confidence && CONFIDENCE_IDS.includes(confidence) ? confidence : null, text(form.get("score_note"), 1000), id),
+      activity({ opportunityId: id, companyId: opp.company_id, userId: user.id, kind: "edit", subject: "Score updated" }),
+    ]);
+  } else if (action === "draft") {
+    const decision = form.get("decision") === "approve" ? "approved" : "discarded";
+    await run("UPDATE activities SET status = ? WHERE id = ? AND opportunity_id = ? AND status = 'draft'", decision, str(form.get("activity_id")), id);
+    hash = "#timeline";
+  }
+  return Astro.redirect(`/o/${id}${hash}`, 303);
+}
+
+const [event, company, contacts, timeline] = await Promise.all([
+  opp.event_id
+    ? first<{ venue: string | null; attendance: number | null; hours: string | null; recurrence: string | null; website: string | null; source_url: string | null; retrieved_at: string | null; verification: string }>(
+        "SELECT venue, attendance, hours, recurrence, website, source_url, retrieved_at, verification FROM events WHERE id = ?", opp.event_id,
+      )
+    : null,
+  opp.company_id
+    ? first<{ website: string | null; phone: string | null; source_url: string | null; retrieved_at: string | null; verification: string }>(
+        "SELECT website, phone, source_url, retrieved_at, verification FROM companies WHERE id = ?", opp.company_id,
+      )
+    : null,
+  opp.company_id
+    ? all<{ id: string; name: string | null; role: string | null; email: string | null; phone: string | null; opted_out: number }>(
+        "SELECT id, name, role, email, phone, opted_out FROM contacts WHERE company_id = ? ORDER BY opted_out, name", opp.company_id,
+      )
+    : [],
+  all<{ id: string; kind: string; status: string | null; subject: string | null; body: string | null; created_at: string; user_name: string | null }>(
+    "SELECT a.id, a.kind, a.status, a.subject, a.body, a.created_at, u.name AS user_name FROM activities a LEFT JOIN users u ON u.id = a.user_id WHERE a.opportunity_id = ? ORDER BY a.created_at DESC LIMIT 200", id,
+  ),
+]);
+
+const ratings = parseRatings(opp.ratings);
+const score = computeScore(ratings, settings.weights);
+const net = opp.est_revenue !== null ? opp.est_revenue - (opp.est_cost ?? 0) - (opp.vendor_fee ?? 0) : null;
+const sources = [
+  { label: "This lead", url: opp.source_url, retrieved: null as string | null, verification: null as string | null },
+  { label: "Event", url: event?.source_url ?? null, retrieved: event?.retrieved_at ?? null, verification: event?.verification ?? null },
+  { label: "Company", url: company?.source_url ?? null, retrieved: company?.retrieved_at ?? null, verification: company?.verification ?? null },
+].filter((s) => s.url);
+const host = (url: string) => {
+  try {
+    return new URL(url).hostname.replace(/^www\./, "");
+  } catch {
+    return url;
+  }
+};
+const whereLine = [event?.venue, place(opp.city, opp.state)].filter(Boolean).join(", ");
+---
+
+<App title={opp.title} nav="pipeline">
+  <a class="back" href="/pipeline">‹ Pipeline</a>
+  <header class="head">
+    <div class="titles">
+      <h1>{opp.title}</h1>
+      <p class="sub">
+        {opp.company_id && opp.company_name ? <a href={`/c/${opp.company_id}`}>{opp.company_name}</a> : "No company yet"}
+        {" · "}{segmentLabel(opp.segment)}
+      </p>
+    </div>
+    <div class="tools"><a class="btn small" href={`/o/${id}/edit`}>Edit</a></div>
+  </header>
+
+  <div class="ticket" style="margin-bottom:10px">
+    <div class:list={["stub", `tier-${opp.tier ?? "none"}`]}>
+      <span class="grade">{opp.tier ?? "–"}</span>
+      {score.score !== null && <span class="score">{Math.round(score.score)}</span>}
+    </div>
+    <div class="body">
+      <p class="title">{opp.start_date ? fmtRange(opp.start_date, opp.end_date) : "Date unknown"}</p>
+      <p class="where">{whereLine || "Location unknown"}</p>
+      <div class="meta">
+        {territoryLabel(opp.territory) && <span class="chip">{territoryLabel(opp.territory)}{opp.distance_miles !== null ? ` · ${Math.round(opp.distance_miles)} mi` : ""}</span>}
+        {score.score === null ? <span class="chip">Not scored</span> : <span class="chip">Score rests on {score.rated} of {CRITERIA.length} ratings</span>}
+      </div>
+    </div>
+  </div>
+
+  <form method="post" class="card" id="quick">
+    <input type="hidden" name="_action" value="quick" />
+    <div class="grid2">
+      <label class="field">
+        <span>Stage</span>
+        <select name="stage">{STAGES.map((s) => <option value={s.id} selected={opp!.stage === s.id}>{s.label}</option>)}</select>
+      </label>
+      <label class="field">
+        <span>Owner</span>
+        <select name="owner">
+          <option value="">Nobody yet</option>
+          {users.map((u) => <option value={u.id} selected={opp!.owner_id === u.id}>{u.name}</option>)}
+        </select>
+      </label>
+    </div>
+    <noscript><button class="btn small" type="submit" style="margin-top:10px">Save</button></noscript>
+  </form>
+
+  <form method="post" class="card form">
+    <input type="hidden" name="_action" value="next" />
+    <label class="field">
+      <span>Next step</span>
+      <input type="text" name="next_action" value={opp.next_action} placeholder="Call the vendor coordinator" maxlength="300" />
+    </label>
+    <div class="row">
+      <label class="field grow"><span class="sr">Due</span><input type="date" name="next_action_date" value={opp.next_action_date} aria-label="Due date" /></label>
+      <button class="btn" type="submit">Save step</button>
+    </div>
+  </form>
+
+  <section class="section">
+    <h2>People</h2>
+    {
+      contacts.length > 0 ? (
+        <ul class="list">
+          {contacts.map((c) => (
+            <li class="rowitem">
+              <span>
+                <span class="t">{c.name ?? c.email ?? c.phone}</span>
+                {c.opted_out ? <span class="chip hot" style="margin-left:6px">Do not email</span> : null}
+                <br />
+                <span class="s">{[c.role, c.email, c.phone].filter(Boolean).join(" · ") || "No details"}</span>
+              </span>
+              <span class="end">
+                {c.phone && <a class="pillbtn" href={telHref(c.phone)} aria-label={`Call ${c.name ?? c.phone}`}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.5 3.5h3l1.5 4-2 1.5a12 12 0 0 0 6 6l1.5-2 4 1.5v3a2 2 0 0 1-2 2A16 16 0 0 1 4.5 5.500a2 2 0 0 1 2-2z"></path></svg></a>}
+                {c.email && !c.opted_out && <a class="pillbtn" href={`mailto:${c.email}`} aria-label={`Email ${c.name ?? c.email}`}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16v12H4zM4 7l8 6 8-6"></path></svg></a>}
+              </span>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p class="card muted">
+          No contact yet.{" "}
+          {opp.company_id ? <a href={`/c/${opp.company_id}#contacts`}>Add one on the company page</a> : <a href={`/o/${id}/edit`}>Add a company first</a>}
+        </p>
+      )
+    }
+  </section>
+
+  <section class="section">
+    <h2>Details</h2>
+    <dl class="card facts">
+      <dt>Apply by</dt>
+      <dd>{opp.application_deadline ? <>{fmtDate(opp.application_deadline)} <span class="muted">({relDay(opp.application_deadline)})</span></> : <span class="unknown">Unknown</span>}</dd>
+      <dt>Application</dt>
+      <dd>
+        {opp.application_url ? <a href={opp.application_url} target="_blank" rel="noopener noreferrer">{host(opp.application_url)}</a> : <span class="unknown">No link yet</span>}
+        {applicationStatusLabel(opp.application_status) && <span class="chip" style="margin-left:6px">{applicationStatusLabel(opp.application_status)}</span>}
+      </dd>
+      {opp.application_opens && <><dt>Opens</dt><dd>{fmtDate(opp.application_opens)}</dd></>}
+      <dt>Vendor fee</dt>
+      <dd>{opp.vendor_fee !== null ? money(opp.vendor_fee) : <span class="unknown">Unknown</span>}</dd>
+      <dt>Crowd</dt>
+      <dd>{event?.attendance != null ? event.attendance.toLocaleString("en-US") : <span class="unknown">Unknown</span>}</dd>
+      {event?.hours && <><dt>Hours</dt><dd>{event.hours}</dd></>}
+      {event?.recurrence && <><dt>Repeats</dt><dd>{event.recurrence}</dd></>}
+      {opp.est_revenue !== null && <><dt>Est. sales</dt><dd>{money(opp.est_revenue)}</dd></>}
+      {opp.est_cost !== null && <><dt>Est. costs</dt><dd>{money(opp.est_cost)}</dd></>}
+      {net !== null && <><dt>Est. net</dt><dd><b>{money(net)}</b> <span class="muted">after costs and fee</span></dd></>}
+      {(event?.website || company?.website) && <><dt>Website</dt><dd><a href={(event?.website ?? company?.website)!} target="_blank" rel="noopener noreferrer">{host((event?.website ?? company?.website)!)}</a></dd></>}
+      {opp.notes && <><dt>Notes</dt><dd style="white-space:pre-wrap">{opp.notes}</dd></>}
+    </dl>
+
+    <details class="fold">
+      <summary>Score <span class="aside">{score.score === null ? "Not scored" : `${opp.tier} · ${Math.round(score.score)} of 100`}</span></summary>
+      <form method="post" class="inner form">
+        <input type="hidden" name="_action" value="score" />
+        <p class="muted">Rate what you know from 0 (bad) to 10 (great). Leave the rest as "Don't know": the score only uses what's rated.</p>
+        <div class="grid2 stack-phone">
+          {
+            CRITERIA.map((c) => (
+              <label class="field">
+                <span>{c.label} <small>· {settings.weights[c.key]}%</small></span>
+                <select name={`r_${c.key}`}>
+                  <option value="">Don't know</option>
+                  {Array.from({ length: 11 }, (_, n) => <option value={n} selected={ratings[c.key] === n}>{n}</option>)}
+                </select>
+              </label>
+            ))
+          }
+        </div>
+        <div class="grid2 stack-phone">
+          <label class="field">
+            <span>How sure are you?</span>
+            <select name="confidence">
+              <option value="">Not said</option>
+              {CONFIDENCES.map((c) => <option value={c.id} selected={opp!.confidence === c.id}>{c.label}</option>)}
+            </select>
+          </label>
+          <label class="field"><span>Why this score</span><input type="text" name="score_note" value={opp.score_note} maxlength="1000" /></label>
+        </div>
+        <button class="btn" type="submit">Save score</button>
+      </form>
+    </details>
+
+    {
+      sources.length > 0 && (
+        <details class="fold">
+          <summary>Where this came from <span class="aside">{sources.length}</span></summary>
+          <ul class="inner stack">
+            {sources.map((s) => (
+              <li>
+                <b>{s.label}:</b> <a href={s.url!} target="_blank" rel="noopener noreferrer">{host(s.url!)}</a>
+                <span class="muted">{s.retrieved ? ` · found ${fmtDate(s.retrieved)}` : ""}{s.verification ? ` · ${verificationLabel(s.verification)}` : ""}</span>
+              </li>
+            ))}
+          </ul>
+        </details>
+      )
+    }
+  </section>
+
+  <section class="section" id="timeline">
+    <h2>Timeline</h2>
+    <form method="post" class="card form" style="margin-bottom:14px">
+      <input type="hidden" name="_action" value="log" />
+      <textarea name="body" placeholder="What happened?" required aria-label="What happened?"></textarea>
+      <div class="row">
+        <select name="kind" aria-label="Kind" class="grow">{LOG_KINDS.map((k) => <option value={k.id}>{k.label}</option>)}</select>
+        <button class="btn primary" type="submit">Add to timeline</button>
+      </div>
+    </form>
+    <ol class="timeline">
+      {
+        timeline.map((a) => (
+          <li class={`k-${a.kind}`}>
+            <div>
+              <p>
+                <span class="what">{a.subject ?? KIND_LABELS[a.kind] ?? a.kind}</span>
+                {a.status === "draft" && <span class="chip hot" style="margin-left:6px">Needs your OK</span>}
+                {a.status === "approved" && <span class="chip ok" style="margin-left:6px">Approved</span>}
+                {a.status === "discarded" && <span class="chip" style="margin-left:6px">Discarded</span>}
+              </p>
+              <p class="when">{fmtWhen(a.created_at)}{a.user_name ? ` · ${a.user_name}` : ""}{a.subject && KIND_LABELS[a.kind] && a.kind !== "stage" && a.kind !== "edit" && a.kind !== "import" ? ` · ${KIND_LABELS[a.kind]}` : ""}</p>
+              {a.body && <p class="text">{a.body}</p>}
+              {
+                a.status === "draft" && (
+                  <form method="post" class="row" style="margin-top:8px">
+                    <input type="hidden" name="_action" value="draft" />
+                    <input type="hidden" name="activity_id" value={a.id} />
+                    <button class="btn small primary" name="decision" value="approve" type="submit">Approve</button>
+                    <button class="btn small" name="decision" value="discard" type="submit">Discard</button>
+                  </form>
+                )
+              }
+            </div>
+          </li>
+        ))
+      }
+    </ol>
+  </section>
+</App>
+
+<script>
+  // Stage and owner save as soon as they change.
+  const quick = document.getElementById("quick") as HTMLFormElement | null;
+  quick?.addEventListener("change", () => quick.submit());
+</script>

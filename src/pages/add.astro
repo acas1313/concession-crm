@@ -1,0 +1,119 @@
+---
+import App from "../layouts/App.astro";
+import { SEGMENTS } from "../lib/constants";
+import { importRecords } from "../lib/import";
+import { str } from "../lib/util";
+
+let error = "";
+let v: Record<string, string> = { company: str(Astro.url.searchParams.get("company"), 200) ?? "" };
+
+if (Astro.request.method === "POST") {
+  const form = await Astro.request.formData();
+  const get = (name: string) => (typeof form.get(name) === "string" ? (form.get(name) as string).trim() : "");
+  v = Object.fromEntries([...form.keys()].map((k) => [k, get(k)]));
+  if (!get("company") && !get("event")) {
+    error = "Enter who it is: a company or organizer name, or an event name.";
+  } else {
+    const hasEvent = Boolean(get("event"));
+    const record = {
+      source_url: get("source_url"),
+      company: get("company")
+        ? { name: get("company"), website: get("website"), segment: get("segment"), ...(hasEvent ? {} : { city: get("city"), state: get("state") }) }
+        : undefined,
+      contacts: [{ name: get("contact_name"), role: get("contact_role"), email: get("contact_email"), phone: get("contact_phone") }],
+      event: hasEvent ? { name: get("event"), start_date: get("start_date"), end_date: get("end_date"), city: get("city"), state: get("state") } : undefined,
+      opportunity: { segment: get("segment"), application_url: get("application_url"), application_deadline: get("application_deadline"), notes: get("notes") },
+    };
+    // Typed in by an owner who is looking at the source, so it counts as checked.
+    const result = await importRecords("manual", [record], { userId: Astro.locals.user.id, verification: "verified" });
+    const id = result.opportunityIds[0];
+    if (id) return Astro.redirect(`/o/${id}`, 303);
+    error = result.errors[0]?.error ?? "That couldn't be saved.";
+  }
+}
+const open = (names: string[]) => names.some((n) => v[n]);
+---
+
+<App title="Add a lead" nav="add">
+  <header class="head">
+    <div class="titles">
+      <h1>Add a lead</h1>
+      <p class="sub">Only the first box is required. If it's already in here, you'll land on the existing lead.</p>
+    </div>
+  </header>
+
+  {error && <p class="flash bad">{error}</p>}
+
+  <form method="post" class="form">
+    <div class="card form">
+      <label class="field">
+        <span>Company or organizer</span>
+        <input type="text" name="company" value={v.company} autocomplete="off" autocapitalize="words" />
+      </label>
+      <div class="grid2 stack-phone">
+        <label class="field">
+          <span>Type</span>
+          <select name="segment">
+            {SEGMENTS.map((s) => <option value={s.id} selected={(v.segment ?? "other") === s.id}>{s.label}</option>)}
+          </select>
+        </label>
+        <label class="field">
+          <span>Website</span>
+          <input type="text" name="website" value={v.website} inputmode="url" autocapitalize="none" placeholder="example.com" />
+        </label>
+      </div>
+      <div class="grid2">
+        <label class="field">
+          <span>City</span>
+          <input type="text" name="city" value={v.city} autocapitalize="words" />
+        </label>
+        <label class="field">
+          <span>State</span>
+          <input type="text" name="state" value={v.state ?? "NJ"} maxlength="2" autocapitalize="characters" />
+        </label>
+      </div>
+    </div>
+
+    <details class="fold" open={open(["event", "start_date"])}>
+      <summary>Event <span class="aside">optional</span></summary>
+      <div class="inner form">
+        <label class="field">
+          <span>Event name</span>
+          <input type="text" name="event" value={v.event} autocapitalize="words" />
+        </label>
+        <div class="grid2">
+          <label class="field"><span>Starts</span><input type="date" name="start_date" value={v.start_date} /></label>
+          <label class="field"><span>Ends</span><input type="date" name="end_date" value={v.end_date} /></label>
+        </div>
+        <div class="grid2 stack-phone">
+          <label class="field"><span>Vendor application link</span><input type="text" name="application_url" value={v.application_url} inputmode="url" autocapitalize="none" /></label>
+          <label class="field"><span>Apply by</span><input type="date" name="application_deadline" value={v.application_deadline} /></label>
+        </div>
+      </div>
+    </details>
+
+    <details class="fold" open={open(["contact_name", "contact_email", "contact_phone"])}>
+      <summary>Contact <span class="aside">optional</span></summary>
+      <div class="inner form">
+        <div class="grid2 stack-phone">
+          <label class="field"><span>Name</span><input type="text" name="contact_name" value={v.contact_name} autocapitalize="words" /></label>
+          <label class="field"><span>Role</span><input type="text" name="contact_role" value={v.contact_role} placeholder="Vendor coordinator" /></label>
+        </div>
+        <div class="grid2 stack-phone">
+          <label class="field"><span>Email</span><input type="email" name="contact_email" value={v.contact_email} autocapitalize="none" /></label>
+          <label class="field"><span>Phone</span><input type="tel" name="contact_phone" value={v.contact_phone} /></label>
+        </div>
+      </div>
+    </details>
+
+    <details class="fold" open={open(["source_url", "notes"])}>
+      <summary>Where you found it, and notes <span class="aside">optional</span></summary>
+      <div class="inner form">
+        <label class="field"><span>Link to where you found it</span><input type="text" name="source_url" value={v.source_url} inputmode="url" autocapitalize="none" /></label>
+        <label class="field"><span>Notes</span><textarea name="notes">{v.notes}</textarea></label>
+      </div>
+    </details>
+
+    <button class="btn primary block" type="submit">Save lead</button>
+  </form>
+</App>

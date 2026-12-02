@@ -1,0 +1,33 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  // The Worker's name in the Cloudflare account. Change it before the first deploy if you like.
+  "name": "concession-crm",
+  "main": "@astrojs/cloudflare/entrypoints/server",
+  "compatibility_date": "2026-10-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "observability": { "enabled": true },
+
+  // The app refuses every request that has not passed Cloudflare Access, on any
+  // hostname. To serve it on your own domain, add (docs/SETUP.md, step 5):
+  //   "routes": [{ "pattern": "crm.example.com", "custom_domain": true }],
+  // and set "workers_dev" to false so the Access-protected domain is the only address.
+  "workers_dev": true,
+  "preview_urls": false,
+
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "concession-crm",
+      // Replace with the id printed by `npx wrangler d1 create concession-crm`
+      // (docs/SETUP.md, step 2). Local development does not use it.
+      "database_id": "4d433874-3e00-4161-a383-9e381646ecb7",
+      "migrations_dir": "migrations"
+    }
+  ],
+
+  // Everything the owner of the Cloudflare account must provide.
+  // Locally: .env (copy .env.example). Production: `npx wrangler secret put NAME`.
+  "secrets": {
+    "required": ["CF_ACCESS_TEAM_DOMAIN", "CF_ACCESS_AUD", "IMPORT_TOKEN"]
+  }
+}

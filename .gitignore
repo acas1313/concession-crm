@@ -1,0 +1,14 @@
+dist/
+.astro/
+node_modules/
+.wrangler/
+worker-configuration.d.ts
+.env
+.env.*
+!.env.example
+.dev.vars
+.dev.vars.*
+*.log
+.DS_Store
+Thumbs.db
+.claude/

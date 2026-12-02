@@ -1,0 +1,128 @@
+---
+import Ticket from "../components/Ticket.astro";
+import App from "../layouts/App.astro";
+import { all, first } from "../lib/db";
+import { listOpps } from "../lib/opps";
+import { getSettings } from "../lib/settings";
+import { addDays, fmtWhen, today } from "../lib/util";
+
+const now = today();
+const OPEN = "o.stage NOT IN ('done', 'lost')";
+const [settings, replies, drafts, deadlines, followUps, counts] = await Promise.all([
+  getSettings(),
+  listOpps("o.stage = 'replied'", [], "o.updated_at ASC", 50),
+  all<{ id: string; opportunity_id: string; subject: string | null; created_at: string; title: string }>(
+    `SELECT a.id, a.opportunity_id, a.subject, a.created_at, o.title FROM activities a
+     JOIN opportunities o ON o.id = a.opportunity_id WHERE a.status = 'draft' ORDER BY a.created_at LIMIT 50`,
+  ),
+  listOpps(
+    `${OPEN} AND o.stage != 'booked' AND o.application_deadline BETWEEN ? AND ? AND COALESCE(o.application_status, 'not_started') IN ('not_started', 'drafting')`,
+    [addDays(now, -3), addDays(now, 14)],
+    "o.application_deadline ASC",
+    50,
+  ),
+  listOpps(`${OPEN} AND o.stage != 'replied' AND o.next_action_date <= ?`, [now], "o.next_action_date ASC", 50),
+  first<{ open: number; fresh: number; booked: number }>(
+    `SELECT SUM(stage NOT IN ('done', 'lost', 'booked')) AS open, SUM(stage = 'new') AS fresh, SUM(stage = 'booked') AS booked FROM opportunities`,
+  ),
+]);
+const nothingDue = replies.length + drafts.length + deadlines.length + followUps.length === 0;
+const hasLeads = (counts?.open ?? 0) + (counts?.booked ?? 0) > 0;
+const dateLine = new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", weekday: "long", month: "long", day: "numeric" }).format(new Date());
+---
+
+<App title="Today" nav="today">
+  <header class="head">
+    <div class="titles">
+      <h1>Today</h1>
+      <p class="sub">{dateLine}</p>
+    </div>
+    <div class="tools only-phone">
+      <a class="iconbtn" href="/settings" aria-label="Settings">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h2M10 17h10M16 4.5v5M8 14.5v5"></path></svg>
+      </a>
+    </div>
+  </header>
+
+  {settings.paused && <p class="banner">Sending is paused. Nothing goes out until an owner turns it back on in Settings.</p>}
+
+  {
+    hasLeads && (
+      <div class="tally">
+        <a href="/pipeline"><b>{counts?.open ?? 0}</b><span>In progress</span></a>
+        <a href="/pipeline#new"><b>{counts?.fresh ?? 0}</b><span>New to review</span></a>
+        <a href="/pipeline#booked"><b>{counts?.booked ?? 0}</b><span>Booked</span></a>
+      </div>
+    )
+  }
+
+  {
+    replies.length > 0 && (
+      <section class="section">
+        <h2 class="needs">They replied, your move <span class="count">{replies.length}</span></h2>
+        <div class="stack">{replies.map((opp) => <Ticket opp={opp} showStage={false} />)}</div>
+      </section>
+    )
+  }
+
+  {
+    drafts.length > 0 && (
+      <section class="section">
+        <h2 class="needs">Emails waiting for your OK <span class="count">{drafts.length}</span></h2>
+        <ul class="list">
+          {drafts.map((d) => (
+            <li>
+              <a class="rowlink" href={`/o/${d.opportunity_id}#timeline`}>
+                <span>
+                  <span class="t">{d.subject ?? "Email draft"}</span>
+                  <br />
+                  <span class="s">{d.title} · drafted {fmtWhen(d.created_at)}</span>
+                </span>
+              </a>
+            </li>
+          ))}
+        </ul>
+      </section>
+    )
+  }
+
+  {
+    deadlines.length > 0 && (
+      <section class="section">
+        <h2>Applications due in the next 2 weeks <span class="count">{deadlines.length}</span></h2>
+        <div class="stack">{deadlines.map((opp) => <Ticket opp={opp} />)}</div>
+      </section>
+    )
+  }
+
+  {
+    followUps.length > 0 && (
+      <section class="section">
+        <h2>Follow-ups due <span class="count">{followUps.length}</span></h2>
+        <div class="stack">{followUps.map((opp) => <Ticket opp={opp} />)}</div>
+      </section>
+    )
+  }
+
+  {
+    nothingDue && hasLeads && (
+      <div class="empty">
+        <h2>Nothing needs you today</h2>
+        <p>No replies waiting, no applications due in the next two weeks, no follow-ups due.</p>
+        <div class="row"><a class="btn" href="/pipeline">Open the pipeline</a></div>
+      </div>
+    )
+  }
+  {
+    !hasLeads && (
+      <div class="empty">
+        <h2>No leads yet</h2>
+        <p>Add one by hand, or bring in a list from a spreadsheet or the scraper.</p>
+        <div class="row">
+          <a class="btn primary" href="/add">Add a lead</a>
+          <a class="btn" href="/settings/import">Import a list</a>
+        </div>
+      </div>
+    )
+  }
+</App>

@@ -1,0 +1,143 @@
+---
+import App from "../../layouts/App.astro";
+import { CRITERIA } from "../../lib/constants";
+import { batch, run, stmt } from "../../lib/db";
+import { activity, rescoreAll } from "../../lib/opps";
+import { getSettings, saveSettings } from "../../lib/settings";
+import { listUsers } from "../../lib/users";
+import { num, str } from "../../lib/util";
+
+const user = Astro.locals.user;
+const settings = await getSettings();
+let error = "";
+let saved = Astro.url.searchParams.get("saved") === "1";
+
+if (Astro.request.method === "POST") {
+  const form = await Astro.request.formData();
+  const action = form.get("_action");
+  if (action === "pause") {
+    settings.paused = form.get("paused") === "1";
+    await batch([
+      stmt("INSERT INTO settings (key, value) VALUES ('app', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", JSON.stringify(settings)),
+      activity({ userId: user.id, kind: "edit", subject: settings.paused ? "Sending paused" : "Sending turned back on" }),
+    ]);
+  } else if (action === "names") {
+    for (const u of await listUsers()) {
+      const name = str(form.get(`name_${u.id}`), 60);
+      if (name && name !== u.name) await run("UPDATE users SET name = ? WHERE id = ?", name, u.id);
+    }
+  } else if (action === "scoring") {
+    const weights = { ...settings.weights };
+    let total = 0;
+    for (const c of CRITERIA) {
+      const w = num(form.get(`w_${c.key}`));
+      weights[c.key] = w !== null && w >= 0 && w <= 100 ? Math.round(w) : 0;
+      total += weights[c.key];
+    }
+    const [a, b, c] = [num(form.get("tier_a")), num(form.get("tier_b")), num(form.get("tier_c"))];
+    if (total !== 100) error = `The weights add up to ${total}. They need to add up to 100.`;
+    else if (a === null || b === null || c === null || !(100 >= a && a > b && b > c && c > 0)) error = "The grade cut-offs need to go down from A to C, between 1 and 100.";
+    else {
+      settings.weights = weights;
+      settings.tiers = { a, b, c };
+      await saveSettings(settings);
+      await rescoreAll(settings);
+      await activity({ userId: user.id, kind: "edit", subject: "Scoring weights changed" }).run();
+    }
+  } else if (action === "home") {
+    const [lat, lng] = [num(form.get("lat")), num(form.get("lng"))];
+    const label = str(form.get("label"), 80);
+    if (!label || lat === null || lng === null || Math.abs(lat) > 90 || Math.abs(lng) > 180) error = "Home base needs a name, a latitude and a longitude.";
+    else {
+      settings.home = { label, lat, lng };
+      await saveSettings(settings);
+    }
+  }
+  if (!error) return Astro.redirect("/settings?saved=1", 303);
+  saved = false;
+}
+const users = await listUsers();
+---
+
+<App title="Settings" nav="settings">
+  <header class="head"><div class="titles"><h1>Settings</h1></div></header>
+  {saved && <p class="flash">Saved.</p>}
+  {error && <p class="flash bad">{error}</p>}
+
+  <section class="section">
+    <h2>Sending</h2>
+    <form method="post" class="card form">
+      <input type="hidden" name="_action" value="pause" />
+      <input type="hidden" name="paused" value={settings.paused ? "0" : "1"} />
+      <div class="switch">
+        <span class="grow">
+          <span class="state">{settings.paused ? "Paused" : "On"}</span>
+          <br />
+          <span class="muted">{settings.paused ? "Nothing will be sent until you turn this back on." : "One switch that stops every automatic email at once. Nothing sends automatically yet, so today this only shows the banner."}</span>
+        </span>
+        <button class:list={["btn", settings.paused ? "primary" : "danger"]} type="submit">{settings.paused ? "Turn back on" : "Pause everything"}</button>
+      </div>
+    </form>
+  </section>
+
+  <section class="section">
+    <h2>Bring leads in</h2>
+    <div class="list">
+      <a class="rowlink" href="/settings/import"><span><span class="t">Import a list</span><br /><span class="s">Upload a spreadsheet, or connect the scraper</span></span></a>
+      <a class="rowlink" href="/settings/history"><span><span class="t">History</span><br /><span class="s">Who changed what, and when</span></span></a>
+    </div>
+  </section>
+
+  <section class="section">
+    <h2>Owners</h2>
+    <form method="post" class="card form">
+      <input type="hidden" name="_action" value="names" />
+      {
+        users.map((u) => (
+          <label class="field">
+            <span>{u.email}{u.id === user.id ? " (you)" : ""}</span>
+            <input type="text" name={`name_${u.id}`} value={u.name} maxlength="60" />
+          </label>
+        ))
+      }
+      <p class="muted">An owner appears here the first time they sign in. Who is allowed to sign in is set in Cloudflare Access.</p>
+      <button class="btn" type="submit">Save names</button>
+    </form>
+  </section>
+
+  <section class="section">
+    <h2>Scoring</h2>
+    <details class="fold">
+      <summary>Weights and grades</summary>
+      <form method="post" class="inner form">
+        <input type="hidden" name="_action" value="scoring" />
+        <p class="muted">How much each rating counts, in percent. They must add up to 100. Saving re-grades every scored lead.</p>
+        <div class="grid2">
+          {CRITERIA.map((c) => <label class="field"><span>{c.label}</span><input type="number" name={`w_${c.key}`} value={settings.weights[c.key]} min="0" max="100" step="1" inputmode="numeric" /></label>)}
+        </div>
+        <p class="label" style="margin:6px 0 0">A lead gets this grade at or above</p>
+        <div class="grid3">
+          <label class="field"><span>A</span><input type="number" name="tier_a" value={settings.tiers.a} min="1" max="100" inputmode="numeric" /></label>
+          <label class="field"><span>B</span><input type="number" name="tier_b" value={settings.tiers.b} min="1" max="100" inputmode="numeric" /></label>
+          <label class="field"><span>C</span><input type="number" name="tier_c" value={settings.tiers.c} min="1" max="100" inputmode="numeric" /></label>
+        </div>
+        <button class="btn" type="submit">Save scoring</button>
+      </form>
+    </details>
+    <details class="fold">
+      <summary>Home base <span class="aside">{settings.home.label}</span></summary>
+      <form method="post" class="inner form">
+        <input type="hidden" name="_action" value="home" />
+        <p class="muted">Distances and Local / Regional / Extended / National are measured from here. Applies to leads added from now on.</p>
+        <label class="field"><span>Name</span><input type="text" name="label" value={settings.home.label} /></label>
+        <div class="grid2">
+          <label class="field"><span>Latitude</span><input type="text" name="lat" value={settings.home.lat} inputmode="decimal" /></label>
+          <label class="field"><span>Longitude</span><input type="text" name="lng" value={settings.home.lng} inputmode="decimal" /></label>
+        </div>
+        <button class="btn" type="submit">Save home base</button>
+      </form>
+    </details>
+  </section>
+
+  <p class="muted" style="margin-top:26px">Signed in as {user.email}</p>
+</App>

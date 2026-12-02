@@ -1,0 +1,91 @@
+---
+import App from "../layouts/App.astro";
+import { segmentLabel } from "../lib/constants";
+import { all } from "../lib/db";
+import { place, str, telHref } from "../lib/util";
+
+const q = str(Astro.url.searchParams.get("q"), 100) ?? "";
+const tab = Astro.url.searchParams.get("t") === "people" ? "people" : "companies";
+// LIKE with the user's % and _ treated as plain characters.
+const like = `%${q.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+
+const companies =
+  tab === "companies"
+    ? await all<{ id: string; name: string; segment: string; city: string | null; state: string | null; leads: number }>(
+        `SELECT c.id, c.name, c.segment, c.city, c.state, (SELECT COUNT(*) FROM opportunities o WHERE o.company_id = c.id) AS leads
+         FROM companies c WHERE ? = '' OR c.name LIKE ? ESCAPE '\\' OR c.city LIKE ? ESCAPE '\\' OR c.domain LIKE ? ESCAPE '\\'
+         ORDER BY ${q ? "c.name" : "c.updated_at DESC"} LIMIT 100`,
+        q, like, like, like,
+      )
+    : [];
+const people =
+  tab === "people"
+    ? await all<{ id: string; name: string | null; role: string | null; email: string | null; phone: string | null; opted_out: number; company_id: string | null; company_name: string | null }>(
+        `SELECT p.id, p.name, p.role, p.email, p.phone, p.opted_out, p.company_id, c.name AS company_name
+         FROM contacts p LEFT JOIN companies c ON c.id = p.company_id
+         WHERE ? = '' OR p.name LIKE ? ESCAPE '\\' OR p.email LIKE ? ESCAPE '\\' OR p.phone LIKE ? ESCAPE '\\' OR c.name LIKE ? ESCAPE '\\'
+         ORDER BY ${q ? "p.name" : "p.updated_at DESC"} LIMIT 100`,
+        q, like, like, like, like,
+      )
+    : [];
+const count = tab === "companies" ? companies.length : people.length;
+const tabHref = (t: string) => `/directory?t=${t}${q ? `&q=${encodeURIComponent(q)}` : ""}`;
+---
+
+<App title="Search" nav="directory">
+  <header class="head"><div class="titles"><h1>Search</h1></div></header>
+
+  <form class="searchbar" method="get" role="search">
+    <input type="hidden" name="t" value={tab} />
+    <input type="search" name="q" value={q} placeholder="Company, person, email, town" aria-label="Search companies and people" autocapitalize="none" />
+    <button class="btn primary" type="submit">Search</button>
+  </form>
+
+  <div class="seg" role="tablist">
+    <a href={tabHref("companies")} class:list={{ on: tab === "companies" }}>Companies</a>
+    <a href={tabHref("people")} class:list={{ on: tab === "people" }}>People</a>
+  </div>
+
+  {count === 0 && <p class="empty">{q ? `Nothing matches "${q}".` : tab === "companies" ? "No companies yet." : "No people yet."}</p>}
+  {!q && count > 0 && <p class="label">Recently updated</p>}
+
+  {
+    tab === "companies" && count > 0 && (
+      <div class="list">
+        {companies.map((c) => (
+          <a class="rowlink" href={`/c/${c.id}`}>
+            <span>
+              <span class="t">{c.name}</span>
+              <br />
+              <span class="s">{[segmentLabel(c.segment), place(c.city, c.state)].filter(Boolean).join(" · ")}</span>
+            </span>
+            {c.leads > 0 && <span class="end"><span class="chip">{c.leads} {c.leads === 1 ? "lead" : "leads"}</span></span>}
+          </a>
+        ))}
+      </div>
+    )
+  }
+  {
+    tab === "people" && count > 0 && (
+      <ul class="list">
+        {people.map((p) => (
+          <li class="rowitem">
+            <span>
+              <span class="t">{p.name ?? p.email ?? p.phone}</span>
+              {p.opted_out ? <span class="chip hot" style="margin-left:6px">Do not email</span> : null}
+              <br />
+              <span class="s">
+                {p.company_id ? <a href={`/c/${p.company_id}`}>{p.company_name}</a> : "No company"}
+                {[p.role, p.email].filter(Boolean).map((x) => ` · ${x}`)}
+              </span>
+            </span>
+            <span class="end">
+              {p.phone && <a class="pillbtn" href={telHref(p.phone)} aria-label={`Call ${p.name ?? p.phone}`}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.5 3.5h3l1.5 4-2 1.5a12 12 0 0 0 6 6l1.5-2 4 1.5v3a2 2 0 0 1-2 2A16 16 0 0 1 4.5 5.5a2 2 0 0 1 2-2z"></path></svg></a>}
+              {p.email && !p.opted_out && <a class="pillbtn" href={`mailto:${p.email}`} aria-label={`Email ${p.name ?? p.email}`}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16v12H4zM4 7l8 6 8-6"></path></svg></a>}
+            </span>
+          </li>
+        ))}
+      </ul>
+    )
+  }
+</App>

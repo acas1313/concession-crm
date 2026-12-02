@@ -1,0 +1,269 @@
+---
+import Ticket from "../../components/Ticket.astro";
+import App from "../../layouts/App.astro";
+import { SEGMENT_IDS, SEGMENTS, segmentLabel, VERIFICATION_IDS, VERIFICATIONS, verificationLabel } from "../../lib/constants";
+import { all, batch, first, run, stmt } from "../../lib/db";
+import { activity, listOpps } from "../../lib/opps";
+import { fmtDate, fmtRange, nameKey, newId, normalizeDomain, normalizeEmail, normalizeState, normalizeUrl, nowIso, place, str, telHref, text } from "../../lib/util";
+
+interface Company {
+  id: string; name: string; website: string | null; domain: string | null; segment: string; phone: string | null; address: string | null;
+  city: string | null; state: string | null; lat: number | null; lng: number | null; instagram: string | null; facebook: string | null;
+  notes: string | null; source_url: string | null; retrieved_at: string | null; verification: string;
+}
+const id = Astro.params.id ?? "";
+const user = Astro.locals.user;
+const company = await first<Company>("SELECT * FROM companies WHERE id = ?", id);
+if (!company) return Astro.redirect("/directory", 303);
+let error = "";
+
+if (Astro.request.method === "POST") {
+  const form = await Astro.request.formData();
+  const f = (name: string) => form.get(name);
+  const action = f("_action");
+  const now = nowIso();
+  if (action === "company") {
+    const name = str(f("name"), 200);
+    const domain = normalizeDomain(f("website"));
+    const clash = domain ? await first<{ id: string; name: string }>("SELECT id, name FROM companies WHERE domain = ? AND id != ?", domain, id) : null;
+    const segment = str(f("segment")) ?? "other";
+    const verification = str(f("verification")) ?? "unknown";
+    if (!name) error = "The company needs a name.";
+    else if (clash) error = `${clash.name} already has that website. If they're the same business, merge them below.`;
+    else {
+      await run(
+        `UPDATE companies SET name = ?, name_key = ?, website = ?, domain = ?, segment = ?, phone = ?, address = ?, city = ?, state = ?, instagram = ?,
+           facebook = ?, notes = ?, verification = ?, updated_at = ? WHERE id = ?`,
+        name, nameKey(name), normalizeUrl(f("website")), domain, SEGMENT_IDS.includes(segment) ? segment : "other", str(f("phone"), 40), str(f("address"), 300),
+        str(f("city"), 120), normalizeState(f("state")), normalizeUrl(f("instagram")), normalizeUrl(f("facebook")), text(f("notes"), 4000),
+        VERIFICATION_IDS.includes(verification) ? verification : "unknown", now, id,
+      );
+    }
+  } else if (action === "contact") {
+    const contactId = str(f("contact_id"));
+    const email = normalizeEmail(f("email"));
+    const name = str(f("name"), 160);
+    const phone = str(f("phone"), 40);
+    const clash = email ? await first<{ id: string }>("SELECT id FROM contacts WHERE email = ? AND id != ?", email, contactId ?? "") : null;
+    if (f("delete") === "1" && contactId) await run("DELETE FROM contacts WHERE id = ? AND company_id = ?", contactId, id);
+    else if (!name && !email && !phone) error = "A contact needs a name, an email or a phone number.";
+    else if (str(f("email")) && !email) error = "That email address doesn't look right.";
+    else if (clash) error = "Someone else in the CRM already has that email.";
+    else if (contactId) {
+      await run(
+        "UPDATE contacts SET name = ?, role = ?, email = ?, phone = ?, opted_out = ?, updated_at = ? WHERE id = ? AND company_id = ?",
+        name, str(f("role"), 120), email, phone, f("opted_out") === "1" ? 1 : 0, now, contactId, id,
+      );
+    } else {
+      await run(
+        "INSERT INTO contacts (id, company_id, name, role, email, phone, verification, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 'verified', ?, ?)",
+        newId(), id, name, str(f("role"), 120), email, phone, now, now,
+      );
+    }
+    if (!error) return Astro.redirect(`/c/${id}#contacts`, 303);
+  } else if (action === "merge") {
+    // Fold a duplicate into this company: move everything it owns here, fill this company's blanks from it, delete it.
+    const other = await first<Company>("SELECT * FROM companies WHERE id = ? AND id != ?", str(f("other")), id);
+    if (other) {
+      await batch([
+        stmt("UPDATE contacts SET company_id = ? WHERE company_id = ?", id, other.id),
+        stmt("UPDATE events SET company_id = ? WHERE company_id = ?", id, other.id),
+        stmt("UPDATE opportunities SET company_id = ? WHERE company_id = ?", id, other.id),
+        stmt("UPDATE activities SET company_id = ? WHERE company_id = ?", id, other.id),
+        stmt("DELETE FROM companies WHERE id = ?", other.id),
+        stmt(
+          `UPDATE companies SET website = COALESCE(website, ?), domain = COALESCE(domain, ?), phone = COALESCE(phone, ?), address = COALESCE(address, ?),
+             city = COALESCE(city, ?), state = COALESCE(state, ?), lat = COALESCE(lat, ?), lng = COALESCE(lng, ?), instagram = COALESCE(instagram, ?),
+             facebook = COALESCE(facebook, ?), notes = COALESCE(notes, ?), source_url = COALESCE(source_url, ?), updated_at = ? WHERE id = ?`,
+          other.website, other.domain, other.phone, other.address, other.city, other.state, other.lat, other.lng, other.instagram, other.facebook,
+          other.notes, other.source_url, now, id,
+        ),
+        activity({ companyId: id, userId: user.id, kind: "edit", subject: `Merged in duplicate: ${other.name}` }),
+      ]);
+    }
+  }
+  if (!error) return Astro.redirect(`/c/${id}`, 303);
+}
+
+const mq = str(Astro.url.searchParams.get("mq"), 100) ?? "";
+const [opps, contacts, events, mergeMatches] = await Promise.all([
+  listOpps("o.company_id = ?", [id], "o.stage IN ('done', 'lost'), e.start_date IS NULL, e.start_date ASC", 100),
+  all<{ id: string; name: string | null; role: string | null; email: string | null; phone: string | null; opted_out: number }>(
+    "SELECT id, name, role, email, phone, opted_out FROM contacts WHERE company_id = ? ORDER BY opted_out, name", id,
+  ),
+  all<{ id: string; name: string; start_date: string | null; end_date: string | null; city: string | null; state: string | null }>(
+    "SELECT id, name, start_date, end_date, city, state FROM events WHERE company_id = ? ORDER BY start_date IS NULL, start_date DESC LIMIT 50", id,
+  ),
+  mq
+    ? all<{ id: string; name: string; city: string | null; state: string | null }>(
+        "SELECT id, name, city, state FROM companies WHERE id != ? AND name LIKE ? ESCAPE '\\' ORDER BY name LIMIT 15", id, `%${mq.replace(/[\\%_]/g, (c) => `\\${c}`)}%`,
+      )
+    : [],
+]);
+const leadEvents = new Set(opps.map((o) => o.event_id));
+const otherEvents = events.filter((e) => !leadEvents.has(e.id));
+---
+
+<App title={company.name} nav="directory">
+  <a class="back" href="/directory">‹ Search</a>
+  <header class="head">
+    <div class="titles">
+      <h1>{company.name}</h1>
+      <p class="sub">{[segmentLabel(company.segment), place(company.city, company.state)].filter(Boolean).join(" · ")}</p>
+    </div>
+  </header>
+  {error && <p class="flash bad">{error}</p>}
+
+  <div class="row" style="margin-bottom:6px">
+    {company.phone && <a class="btn small" href={telHref(company.phone)}>Call {company.phone}</a>}
+    {company.website && <a class="btn small" href={company.website} target="_blank" rel="noopener noreferrer">Website</a>}
+    {company.instagram && <a class="btn small" href={company.instagram} target="_blank" rel="noopener noreferrer">Instagram</a>}
+    {company.facebook && <a class="btn small" href={company.facebook} target="_blank" rel="noopener noreferrer">Facebook</a>}
+  </div>
+
+  <section class="section">
+    <h2>Leads <span class="count">{opps.length}</span></h2>
+    <div class="stack">
+      {opps.map((opp) => <Ticket opp={opp} />)}
+      <a class="btn" href={`/add?company=${encodeURIComponent(company.name)}`}>Add a lead for {company.name}</a>
+    </div>
+  </section>
+
+  <section class="section" id="contacts">
+    <h2>People <span class="count">{contacts.length}</span></h2>
+    {
+      contacts.map((c) => (
+        <details class="fold">
+          <summary>
+            <span>
+              {c.name ?? c.email ?? c.phone}
+              {c.opted_out ? <span class="chip hot" style="margin-left:6px">Do not email</span> : null}
+              <br />
+              <span class="muted" style="font-weight:400;font-size:14px">{[c.role, c.email, c.phone].filter(Boolean).join(" · ")}</span>
+            </span>
+          </summary>
+          <form method="post" class="inner form">
+            <input type="hidden" name="_action" value="contact" />
+            <input type="hidden" name="contact_id" value={c.id} />
+            <div class="row">
+              {c.phone && <a class="btn small" href={telHref(c.phone)}>Call</a>}
+              {c.email && !c.opted_out && <a class="btn small" href={`mailto:${c.email}`}>Email</a>}
+            </div>
+            <div class="grid2 stack-phone">
+              <label class="field"><span>Name</span><input type="text" name="name" value={c.name} /></label>
+              <label class="field"><span>Role</span><input type="text" name="role" value={c.role} /></label>
+            </div>
+            <div class="grid2 stack-phone">
+              <label class="field"><span>Email</span><input type="email" name="email" value={c.email} autocapitalize="none" /></label>
+              <label class="field"><span>Phone</span><input type="tel" name="phone" value={c.phone} /></label>
+            </div>
+            <label class="row"><input type="checkbox" name="opted_out" value="1" checked={Boolean(c.opted_out)} /> Asked not to be emailed</label>
+            <div class="row">
+              <button class="btn" type="submit">Save</button>
+              <button class="btn danger" type="submit" name="delete" value="1" data-confirm={`Remove ${c.name ?? "this contact"}?`}>Remove</button>
+            </div>
+          </form>
+        </details>
+      ))
+    }
+    <details class="fold">
+      <summary>Add a person</summary>
+      <form method="post" class="inner form">
+        <input type="hidden" name="_action" value="contact" />
+        <div class="grid2 stack-phone">
+          <label class="field"><span>Name</span><input type="text" name="name" autocapitalize="words" /></label>
+          <label class="field"><span>Role</span><input type="text" name="role" placeholder="Vendor coordinator" /></label>
+        </div>
+        <div class="grid2 stack-phone">
+          <label class="field"><span>Email</span><input type="email" name="email" autocapitalize="none" /></label>
+          <label class="field"><span>Phone</span><input type="tel" name="phone" /></label>
+        </div>
+        <button class="btn primary" type="submit">Add person</button>
+      </form>
+    </details>
+  </section>
+
+  {
+    otherEvents.length > 0 && (
+      <section class="section">
+        <h2>Other events <span class="count">{otherEvents.length}</span></h2>
+        <ul class="list">
+          {otherEvents.map((e) => (
+            <li class="rowitem">
+              <span>
+                <span class="t">{e.name}</span>
+                <br />
+                <span class="s">{[fmtRange(e.start_date, e.end_date) || "Date unknown", place(e.city, e.state)].filter(Boolean).join(" · ")}</span>
+              </span>
+            </li>
+          ))}
+        </ul>
+      </section>
+    )
+  }
+
+  <section class="section">
+    <h2>Company</h2>
+    <details class="fold">
+      <summary>Edit details <span class="aside">{verificationLabel(company.verification)}</span></summary>
+      <form method="post" class="inner form">
+        <input type="hidden" name="_action" value="company" />
+        <label class="field"><span>Name</span><input type="text" name="name" value={company.name} required /></label>
+        <div class="grid2 stack-phone">
+          <label class="field">
+            <span>Type</span>
+            <select name="segment">{SEGMENTS.map((s) => <option value={s.id} selected={company.segment === s.id}>{s.label}</option>)}</select>
+          </label>
+          <label class="field"><span>Phone</span><input type="tel" name="phone" value={company.phone} /></label>
+        </div>
+        <label class="field"><span>Website</span><input type="text" name="website" value={company.website} inputmode="url" autocapitalize="none" /></label>
+        <label class="field"><span>Address</span><input type="text" name="address" value={company.address} /></label>
+        <div class="grid2">
+          <label class="field"><span>City</span><input type="text" name="city" value={company.city} /></label>
+          <label class="field"><span>State</span><input type="text" name="state" value={company.state} maxlength="2" autocapitalize="characters" /></label>
+        </div>
+        <div class="grid2 stack-phone">
+          <label class="field"><span>Instagram link</span><input type="text" name="instagram" value={company.instagram} autocapitalize="none" /></label>
+          <label class="field"><span>Facebook link</span><input type="text" name="facebook" value={company.facebook} autocapitalize="none" /></label>
+        </div>
+        <label class="field"><span>Notes</span><textarea name="notes">{company.notes}</textarea></label>
+        <label class="field">
+          <span>Have these details been checked?</span>
+          <select name="verification">{VERIFICATIONS.map((v) => <option value={v.id} selected={company.verification === v.id}>{v.label}</option>)}</select>
+        </label>
+        {company.source_url && <p class="muted">Found at <a href={company.source_url} target="_blank" rel="noopener noreferrer">{company.source_url}</a>{company.retrieved_at ? ` on ${fmtDate(company.retrieved_at)}` : ""}</p>}
+        <button class="btn primary" type="submit">Save company</button>
+      </form>
+    </details>
+
+    <details class="fold" open={Boolean(mq)} id="merge">
+      <summary>Merge a duplicate into this company</summary>
+      <div class="inner form">
+        <p class="muted">Find the other copy of {company.name}. Its people, events and leads move here, then the copy is deleted. This can't be undone.</p>
+        <form method="get" class="searchbar" action={`/c/${id}#merge`}>
+          <input type="search" name="mq" value={mq} placeholder="Name of the duplicate" aria-label="Name of the duplicate" />
+          <button class="btn" type="submit">Find</button>
+        </form>
+        {mq && mergeMatches.length === 0 && <p class="muted">No other company matches "{mq}".</p>}
+        {
+          mergeMatches.map((m) => (
+            <form method="post" class="row">
+              <input type="hidden" name="_action" value="merge" />
+              <input type="hidden" name="other" value={m.id} />
+              <span class="grow"><a href={`/c/${m.id}`}>{m.name}</a> <span class="muted">{place(m.city, m.state)}</span></span>
+              <button class="btn small danger" type="submit" data-confirm={`Merge ${m.name} into ${company.name}? This can't be undone.`}>Merge in</button>
+            </form>
+          ))
+        }
+      </div>
+    </details>
+  </section>
+</App>
+
+<script>
+  for (const button of document.querySelectorAll<HTMLButtonElement>("button[data-confirm]")) {
+    button.addEventListener("click", (event) => {
+      if (!confirm(button.dataset.confirm)) event.preventDefault();
+    });
+  }
+</script>

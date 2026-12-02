@@ -1,0 +1,100 @@
+---
+import App from "../layouts/App.astro";
+import { stageLabel } from "../lib/constants";
+import { listOpps, type Opp } from "../lib/opps";
+import { addDays, fmtDate, fmtRange, place, today } from "../lib/util";
+
+const now = today();
+const from = addDays(now, -1);
+const opps = await listOpps(
+  "o.stage != 'lost' AND ((e.start_date IS NOT NULL AND COALESCE(e.end_date, e.start_date) >= ?) OR (o.application_deadline >= ? AND o.stage NOT IN ('done', 'booked')))",
+  [from, from],
+  "e.start_date ASC",
+  1000,
+);
+
+// Two commitments on the same days: one trailer can't be in both places.
+const committed = opps.filter((o) => o.start_date && ["booked", "negotiating", "applied"].includes(o.stage));
+const clashes = new Map<string, string[]>();
+for (const a of committed) {
+  for (const b of committed) {
+    if (a.id >= b.id) continue;
+    if (a.stage !== "booked" && b.stage !== "booked") continue;
+    const [aEnd, bEnd] = [a.end_date ?? a.start_date!, b.end_date ?? b.start_date!];
+    if (a.start_date! <= bEnd && b.start_date! <= aEnd) {
+      clashes.set(a.id, [...(clashes.get(a.id) ?? []), b.title]);
+      clashes.set(b.id, [...(clashes.get(b.id) ?? []), a.title]);
+    }
+  }
+}
+
+type Item = { date: string; kind: "event" | "deadline"; opp: Opp };
+const items: Item[] = [];
+for (const opp of opps) {
+  if (opp.start_date && (opp.end_date ?? opp.start_date) >= from) items.push({ date: opp.start_date < from ? from : opp.start_date, kind: "event", opp });
+  const applying = !["done", "booked"].includes(opp.stage) && !["submitted", "accepted", "declined"].includes(opp.application_status ?? "");
+  if (opp.application_deadline && opp.application_deadline >= from && applying) items.push({ date: opp.application_deadline, kind: "deadline", opp });
+}
+items.sort((a, b) => a.date.localeCompare(b.date) || a.kind.localeCompare(b.kind));
+
+const months: { label: string; items: Item[] }[] = [];
+const monthFmt = new Intl.DateTimeFormat("en-US", { timeZone: "UTC", month: "long", year: "numeric" });
+const dayFmt = new Intl.DateTimeFormat("en-US", { timeZone: "UTC", weekday: "short" });
+for (const item of items) {
+  const label = monthFmt.format(new Date(`${item.date}T12:00:00Z`));
+  const last = months[months.length - 1];
+  if (last?.label === label) last.items.push(item);
+  else months.push({ label, items: [item] });
+}
+const clashCount = [...clashes.keys()].length;
+---
+
+<App title="Calendar" nav="calendar">
+  <header class="head">
+    <div class="titles">
+      <h1>Calendar</h1>
+      <p class="sub">Event dates and application deadlines, soonest first</p>
+    </div>
+  </header>
+
+  {clashCount > 0 && <p class="banner">{clashCount} events overlap with a booking. They're marked below.</p>}
+  {
+    items.length === 0 && (
+      <div class="empty">
+        <h2>Nothing dated yet</h2>
+        <p>Leads show up here once they have an event date or an application deadline.</p>
+      </div>
+    )
+  }
+
+  {
+    months.map((month) => (
+      <>
+        <h2 class="month">{month.label}</h2>
+        <div class="list">
+          {month.items.map(({ date, kind, opp }) => (
+            <a class="rowlink" href={`/o/${opp.id}`}>
+              <span class="daycol">
+                <b>{Number(date.slice(8, 10))}</b>
+                <span>{dayFmt.format(new Date(`${date}T12:00:00Z`))}</span>
+              </span>
+              <span>
+                <span class="t">{kind === "deadline" ? `Apply: ${opp.title}` : opp.title}</span>
+                <br />
+                <span class="s">
+                  {kind === "deadline"
+                    ? `Application deadline${opp.start_date ? ` · event ${fmtDate(opp.start_date)}` : ""}`
+                    : [fmtRange(opp.start_date, opp.end_date), place(opp.city, opp.state)].filter(Boolean).join(" · ")}
+                </span>
+                {kind === "event" && clashes.has(opp.id) && <><br /><span class="warn">Overlaps with {clashes.get(opp.id)!.join(", ")}</span></>}
+              </span>
+              <span class="end">
+                {kind === "deadline" ? <span class="chip soon">Deadline</span> : <span class:list={["chip", { ok: opp.stage === "booked" || opp.stage === "done" }]}>{stageLabel(opp.stage)}</span>}
+              </span>
+            </a>
+          ))}
+        </div>
+      </>
+    ))
+  }
+</App>

@@ -1,0 +1,108 @@
+---
+import App from "../../layouts/App.astro";
+import { csvToRecords, parseCsv } from "../../lib/csv";
+import { all } from "../../lib/db";
+import { importRecords, MAX_IMPORT_RECORDS } from "../../lib/import";
+import { fmtWhen } from "../../lib/util";
+
+const MAX_BYTES = 2_000_000;
+const MAX_ROWS = 2000;
+let error = "";
+let outcome: { created: number; updated: number; failed: number; errors: { row: number; error: string }[]; unknownColumns: string[] } | null = null;
+
+if (Astro.request.method === "POST") {
+  const form = await Astro.request.formData();
+  const file = form.get("file");
+  if (!(file instanceof File) || file.size === 0) error = "Choose a .csv file first.";
+  else if (file.size > MAX_BYTES) error = "That file is over 2 MB. Split it into smaller files.";
+  else {
+    const rows = parseCsv(await file.text());
+    const { records, unknownColumns } = csvToRecords(rows);
+    if (records.length === 0) error = "That file has no rows under its header line.";
+    else if (records.length > MAX_ROWS) error = `That file has ${records.length} rows. Upload at most ${MAX_ROWS} at a time.`;
+    else if (!rows[0]!.some((h) => ["company", "event"].includes(h.trim().toLowerCase()))) error = 'The first line needs a "company" or "event" column. Start from the template below.';
+    else {
+      outcome = { created: 0, updated: 0, failed: 0, errors: [], unknownColumns };
+      for (let i = 0; i < records.length; i += MAX_IMPORT_RECORDS) {
+        const result = await importRecords("csv", records.slice(i, i + MAX_IMPORT_RECORDS), { userId: Astro.locals.user.id });
+        outcome.created += result.created;
+        outcome.updated += result.updated;
+        outcome.failed += result.failed;
+        // Row numbers as a spreadsheet shows them: the header is row 1.
+        outcome.errors.push(...result.errors.map((e) => ({ row: i + e.index + 2, error: e.error })));
+      }
+    }
+  }
+}
+
+const runs = await all<{ id: string; source: string; received: number; created: number; updated: number; failed: number; created_at: string }>(
+  "SELECT id, source, received, created, updated, failed, created_at FROM import_runs ORDER BY created_at DESC LIMIT 15",
+);
+const endpoint = `${Astro.url.origin}/api/import`;
+---
+
+<App title="Import" nav="settings">
+  <a class="back" href="/settings">‹ Settings</a>
+  <header class="head">
+    <div class="titles">
+      <h1>Import a list</h1>
+      <p class="sub">Leads already in here are matched and topped up, not added twice.</p>
+    </div>
+  </header>
+
+  {error && <p class="flash bad">{error}</p>}
+  {
+    outcome && (
+      <div class:list={["flash", { bad: outcome.failed > 0 && outcome.created + outcome.updated === 0 }]}>
+        {outcome.created} new {outcome.created === 1 ? "lead" : "leads"}, {outcome.updated} already here{outcome.failed > 0 ? `, ${outcome.failed} skipped` : ""}.
+        {outcome.unknownColumns.length > 0 && <><br />Columns not used: {outcome.unknownColumns.join(", ")}</>}
+        {outcome.errors.slice(0, 20).map((e) => <><br />Row {e.row}: {e.error}</>)}
+      </div>
+    )
+  }
+
+  <section class="section">
+    <h2>From a spreadsheet</h2>
+    <form method="post" enctype="multipart/form-data" class="card form">
+      <p>Save the sheet as CSV with the same column names as the template. One row per lead. Empty cells stay empty.</p>
+      <input type="file" name="file" accept=".csv,text/csv" required />
+      <div class="row">
+        <button class="btn primary" type="submit">Import file</button>
+        <a class="btn" href="/import-template.csv" download>Download the template</a>
+      </div>
+    </form>
+  </section>
+
+  <section class="section">
+    <h2>From the scraper</h2>
+    <div class="card form">
+      <p>The scraper sends records to this address with the import password. The record format is in <code>docs/IMPORT.md</code> in the project folder.</p>
+      <pre><code>POST {endpoint}
+Authorization: Bearer &lt;IMPORT_TOKEN&gt;
+Content-Type: application/json
+
+{`{ "source": "google-maps", "records": [ ... ] }`}</code></pre>
+      <p class="muted">The password is the <code>IMPORT_TOKEN</code> secret set on the Cloudflare Worker. It is never shown here.</p>
+    </div>
+  </section>
+
+  {
+    runs.length > 0 && (
+      <section class="section">
+        <h2>Recent imports</h2>
+        <ul class="list">
+          {runs.map((r) => (
+            <li class="rowitem">
+              <span>
+                <span class="t">{r.source}</span>
+                <br />
+                <span class="s">{fmtWhen(r.created_at)} · {r.received} sent · {r.created} new · {r.updated} already here</span>
+              </span>
+              {r.failed > 0 && <span class="end"><span class="chip hot">{r.failed} skipped</span></span>}
+            </li>
+          ))}
+        </ul>
+      </section>
+    )
+  }
+</App>

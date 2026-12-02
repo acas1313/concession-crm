@@ -1,0 +1,152 @@
+---
+import App from "../../../layouts/App.astro";
+import { APPLICATION_STATUS_IDS, APPLICATION_STATUSES, SEGMENT_IDS, SEGMENTS, VERIFICATION_IDS, VERIFICATIONS } from "../../../lib/constants";
+import { batch, first, stmt } from "../../../lib/db";
+import { milesBetween, territoryFor } from "../../../lib/geo";
+import { activity, getOpp } from "../../../lib/opps";
+import { getSettings } from "../../../lib/settings";
+import { isoDate, nameKey, newId, normalizeState, normalizeUrl, nowIso, num, str, text } from "../../../lib/util";
+
+const id = Astro.params.id ?? "";
+const opp = await getOpp(id);
+if (!opp) return Astro.redirect("/pipeline", 303);
+
+interface EventRow {
+  id: string; name: string; start_date: string | null; end_date: string | null; venue: string | null; city: string | null; state: string | null;
+  lat: number | null; lng: number | null; attendance: number | null; hours: string | null; recurrence: string | null; website: string | null; verification: string;
+}
+const event = opp.event_id ? await first<EventRow>("SELECT * FROM events WHERE id = ?", opp.event_id) : null;
+let error = "";
+
+if (Astro.request.method === "POST") {
+  const form = await Astro.request.formData();
+  const f = (name: string) => form.get(name);
+  const title = str(f("title"), 200);
+  if (!title) error = "The lead needs a name.";
+  else {
+    const now = nowIso();
+    const segment = str(f("segment")) ?? "other";
+    const status = str(f("application_status"));
+    const statements = [
+      stmt(
+        `UPDATE opportunities SET title = ?, segment = ?, application_url = ?, application_opens = ?, application_deadline = ?, application_status = ?,
+           vendor_fee = ?, est_revenue = ?, est_cost = ?, notes = ?, updated_at = ? WHERE id = ?`,
+        title, SEGMENT_IDS.includes(segment) ? segment : "other", normalizeUrl(f("application_url")), isoDate(f("application_opens")), isoDate(f("application_deadline")),
+        status && APPLICATION_STATUS_IDS.includes(status) ? status : null, num(f("vendor_fee")), num(f("est_revenue")), num(f("est_cost")), text(f("notes"), 4000), now, id,
+      ),
+    ];
+    const eventName = str(f("event_name"), 200);
+    const start = isoDate(f("start_date"));
+    let end = isoDate(f("end_date"));
+    if (start && end && end < start) end = null;
+    const attendance = num(f("attendance"));
+    const verification = str(f("verification")) ?? "unknown";
+    const state = normalizeState(f("state"));
+    const eventFields = [
+      start, end, str(f("venue"), 200), str(f("city"), 120), state, attendance !== null && attendance >= 0 ? Math.round(attendance) : null,
+      str(f("hours"), 120), str(f("recurrence"), 120), VERIFICATION_IDS.includes(verification) ? verification : "unknown",
+    ] as const;
+    if (event) {
+      statements.push(
+        stmt(
+          "UPDATE events SET name = ?, name_key = ?, start_date = ?, end_date = ?, venue = ?, city = ?, state = ?, attendance = ?, hours = ?, recurrence = ?, verification = ?, updated_at = ? WHERE id = ?",
+          eventName ?? event.name, nameKey(eventName ?? event.name), ...eventFields, now, event.id,
+        ),
+      );
+    } else if (eventName || start) {
+      const eventId = newId();
+      const name = eventName ?? title;
+      statements.push(
+        stmt(
+          `INSERT INTO events (id, company_id, name, name_key, start_date, end_date, venue, city, state, attendance, hours, recurrence, verification, source, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'manual', ?, ?)`,
+          eventId, opp.company_id, name, nameKey(name), ...eventFields, now, now,
+        ),
+        stmt("UPDATE opportunities SET event_id = ? WHERE id = ?", eventId, id),
+      );
+    }
+    // Area follows the place: by distance when the coordinates are known, otherwise by state.
+    if (event || eventName || start) {
+      const settings = await getSettings();
+      const miles = event?.lat != null && event?.lng != null ? Math.round(milesBetween(settings.home, { lat: event.lat, lng: event.lng })) : null;
+      const territory = territoryFor(miles, state);
+      if (territory) statements.push(stmt("UPDATE opportunities SET territory = ? WHERE id = ?", territory, id));
+    }
+    statements.push(activity({ opportunityId: id, companyId: opp.company_id, userId: Astro.locals.user.id, kind: "edit", subject: "Details edited" }));
+    await batch(statements);
+    return Astro.redirect(`/o/${id}`, 303);
+  }
+}
+---
+
+<App title={`Edit ${opp.title}`} nav="pipeline">
+  <a class="back" href={`/o/${id}`}>‹ Back to lead</a>
+  <header class="head"><div class="titles"><h1>Edit lead</h1></div></header>
+  {error && <p class="flash bad">{error}</p>}
+
+  <form method="post" class="form">
+    <div class="card form">
+      <label class="field"><span>Lead name</span><input type="text" name="title" value={opp.title} required maxlength="200" /></label>
+      <label class="field">
+        <span>Type</span>
+        <select name="segment">{SEGMENTS.map((s) => <option value={s.id} selected={opp.segment === s.id}>{s.label}</option>)}</select>
+      </label>
+    </div>
+
+    <div class="card form">
+      <p class="label">Event</p>
+      <label class="field"><span>Event name</span><input type="text" name="event_name" value={event?.name} maxlength="200" /></label>
+      <div class="grid2">
+        <label class="field"><span>Starts</span><input type="date" name="start_date" value={event?.start_date} /></label>
+        <label class="field"><span>Ends</span><input type="date" name="end_date" value={event?.end_date} /></label>
+      </div>
+      <label class="field"><span>Venue</span><input type="text" name="venue" value={event?.venue} /></label>
+      <div class="grid2">
+        <label class="field"><span>City</span><input type="text" name="city" value={event?.city} /></label>
+        <label class="field"><span>State</span><input type="text" name="state" value={event?.state} maxlength="2" autocapitalize="characters" /></label>
+      </div>
+      <div class="grid2 stack-phone">
+        <label class="field"><span>Expected crowd</span><input type="text" name="attendance" value={event?.attendance} inputmode="numeric" placeholder="Leave empty if unknown" /></label>
+        <label class="field"><span>Hours</span><input type="text" name="hours" value={event?.hours} placeholder="12pm to 10pm" /></label>
+      </div>
+      <div class="grid2 stack-phone">
+        <label class="field"><span>Repeats</span><input type="text" name="recurrence" value={event?.recurrence} placeholder="Every year" /></label>
+        <label class="field">
+          <span>Have these details been checked?</span>
+          <select name="verification">{VERIFICATIONS.map((v) => <option value={v.id} selected={(event?.verification ?? "unknown") === v.id}>{v.label}</option>)}</select>
+        </label>
+      </div>
+    </div>
+
+    <div class="card form">
+      <p class="label">Application</p>
+      <label class="field"><span>Application link</span><input type="text" name="application_url" value={opp.application_url} inputmode="url" autocapitalize="none" /></label>
+      <div class="grid2">
+        <label class="field"><span>Opens</span><input type="date" name="application_opens" value={opp.application_opens} /></label>
+        <label class="field"><span>Apply by</span><input type="date" name="application_deadline" value={opp.application_deadline} /></label>
+      </div>
+      <label class="field">
+        <span>Status</span>
+        <select name="application_status">
+          <option value="">Not set</option>
+          {APPLICATION_STATUSES.map((s) => <option value={s.id} selected={opp.application_status === s.id}>{s.label}</option>)}
+        </select>
+      </label>
+    </div>
+
+    <div class="card form">
+      <p class="label">Money <span class="muted" style="font-weight:400">· leave empty if unknown</span></p>
+      <div class="grid3">
+        <label class="field"><span>Vendor fee</span><input type="text" name="vendor_fee" value={opp.vendor_fee} inputmode="decimal" /></label>
+        <label class="field"><span>Est. sales</span><input type="text" name="est_revenue" value={opp.est_revenue} inputmode="decimal" /></label>
+        <label class="field"><span>Est. costs</span><input type="text" name="est_cost" value={opp.est_cost} inputmode="decimal" /></label>
+      </div>
+      <label class="field"><span>Notes</span><textarea name="notes">{opp.notes}</textarea></label>
+    </div>
+
+    <div class="row">
+      <button class="btn primary grow" type="submit">Save changes</button>
+      <a class="btn" href={`/o/${id}`}>Cancel</a>
+    </div>
+  </form>
+</App>

@@ -1,0 +1,31 @@
+{
+  "name": "concession-crm",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Lead and booking CRM for a concession trailer. Astro on Cloudflare Workers + D1.",
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "scripts": {
+    "dev": "wrangler types && astro dev",
+    "build": "wrangler types && astro check && astro build",
+    "check": "wrangler types && astro check",
+    "db:migrate:local": "wrangler d1 migrations apply DB --local",
+    "db:migrate:remote": "wrangler d1 migrations apply DB --remote",
+    "seed:demo": "node scripts/seed-demo.mjs",
+    "setup": "npm run db:migrate:local",
+    "deploy": "npm run build && wrangler deploy"
+  },
+  "dependencies": {
+    "@astrojs/cloudflare": "^14.3.4",
+    "astro": "^7.3.6",
+    "jose": "^6.2.12"
+  },
+  "devDependencies": {
+    "@astrojs/check": "^0.9.10",
+    "@types/node": "^24.19.1",
+    "typescript": "~6.0.3",
+    "wrangler": "^4.148.0"
+  }
+}

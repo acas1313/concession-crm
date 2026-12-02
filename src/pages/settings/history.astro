@@ -1,0 +1,45 @@
+---
+import App from "../../layouts/App.astro";
+import { KIND_LABELS } from "../../lib/constants";
+import { all } from "../../lib/db";
+import { fmtWhen } from "../../lib/util";
+
+const rows = await all<{
+  id: string; kind: string; subject: string | null; body: string | null; created_at: string; user_name: string | null;
+  opportunity_id: string | null; title: string | null; company_id: string | null; company_name: string | null;
+}>(
+  `SELECT a.id, a.kind, a.subject, a.body, a.created_at, u.name AS user_name, a.opportunity_id, o.title, a.company_id, c.name AS company_name
+   FROM activities a LEFT JOIN users u ON u.id = a.user_id LEFT JOIN opportunities o ON o.id = a.opportunity_id LEFT JOIN companies c ON c.id = a.company_id
+   ORDER BY a.created_at DESC LIMIT 200`,
+);
+---
+
+<App title="History" nav="settings">
+  <a class="back" href="/settings">‹ Settings</a>
+  <header class="head">
+    <div class="titles">
+      <h1>History</h1>
+      <p class="sub">The last 200 changes, newest first</p>
+    </div>
+  </header>
+
+  {rows.length === 0 && <p class="empty">Nothing has happened yet.</p>}
+  {
+    rows.length > 0 && (
+      <ul class="list">
+        {rows.map((a) => (
+          <li class="rowitem">
+            <span>
+              <span class="t">{a.subject ?? KIND_LABELS[a.kind] ?? a.kind}</span>
+              <br />
+              <span class="s">
+                {fmtWhen(a.created_at)} · {a.user_name ?? "System"}
+                {a.opportunity_id && a.title ? <> · <a href={`/o/${a.opportunity_id}`}>{a.title}</a></> : a.company_id && a.company_name ? <> · <a href={`/c/${a.company_id}`}>{a.company_name}</a></> : null}
+              </span>
+            </span>
+          </li>
+        ))}
+      </ul>
+    )
+  }
+</App>

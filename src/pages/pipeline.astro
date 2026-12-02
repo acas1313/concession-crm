@@ -1,0 +1,176 @@
+---
+import Ticket from "../components/Ticket.astro";
+import App from "../layouts/App.astro";
+import { CLOSED_STAGES, OPEN_STAGES, SEGMENTS, TERRITORIES } from "../lib/constants";
+import type { Param } from "../lib/db";
+import { listOpps } from "../lib/opps";
+import { listUsers } from "../lib/users";
+
+const q = Astro.url.searchParams;
+const filter = {
+  segment: SEGMENTS.some((s) => s.id === q.get("segment")) ? q.get("segment")! : "",
+  territory: TERRITORIES.some((t) => t.id === q.get("territory")) ? q.get("territory")! : "",
+  tier: ["A", "B", "C", "D", "none"].includes(q.get("tier") ?? "") ? q.get("tier")! : "",
+  owner: q.get("owner") ?? "",
+  show: q.get("show") === "closed" ? "closed" : "open",
+};
+const users = await listUsers();
+if (filter.owner && filter.owner !== "none" && !users.some((u) => u.id === filter.owner)) filter.owner = "";
+
+const stages = filter.show === "closed" ? CLOSED_STAGES : OPEN_STAGES;
+const where = [`o.stage IN (${stages.map(() => "?").join(", ")})`];
+const params: Param[] = stages.map((s) => s.id);
+if (filter.segment) (where.push("o.segment = ?"), params.push(filter.segment));
+if (filter.territory) (where.push("o.territory = ?"), params.push(filter.territory));
+if (filter.tier === "none") where.push("o.tier IS NULL");
+else if (filter.tier) (where.push("o.tier = ?"), params.push(filter.tier));
+if (filter.owner === "none") where.push("o.owner_id IS NULL");
+else if (filter.owner) (where.push("o.owner_id = ?"), params.push(filter.owner));
+
+// Best grade first, then the nearest event date.
+const opps = await listOpps(where.join(" AND "), params, "o.score IS NULL, o.score DESC, e.start_date IS NULL, e.start_date ASC, o.updated_at DESC", 1000);
+const columns = stages.map((stage) => ({ ...stage, opps: opps.filter((o) => o.stage === stage.id) }));
+const filtered = Boolean(filter.segment || filter.territory || filter.tier || filter.owner);
+---
+
+<App title="Pipeline" nav="pipeline" wide>
+  <header class="head">
+    <div class="titles">
+      <h1>Pipeline</h1>
+      <p class="sub">{opps.length} {filter.show === "closed" ? "closed" : "open"} {opps.length === 1 ? "lead" : "leads"}{filtered ? " match" : ""}</p>
+    </div>
+  </header>
+
+  <form class="filters" method="get" id="filters">
+    <select name="show" aria-label="Open or closed" class:list={{ on: filter.show === "closed" }}>
+      <option value="">Open</option>
+      <option value="closed" selected={filter.show === "closed"}>Completed and lost</option>
+    </select>
+    <select name="tier" aria-label="Grade" class:list={{ on: filter.tier }}>
+      <option value="">Any grade</option>
+      {["A", "B", "C", "D"].map((t) => <option value={t} selected={filter.tier === t}>Grade {t}</option>)}
+      <option value="none" selected={filter.tier === "none"}>Not scored</option>
+    </select>
+    <select name="segment" aria-label="Type" class:list={{ on: filter.segment }}>
+      <option value="">Any type</option>
+      {SEGMENTS.map((s) => <option value={s.id} selected={filter.segment === s.id}>{s.label}</option>)}
+    </select>
+    <select name="territory" aria-label="Area" class:list={{ on: filter.territory }}>
+      <option value="">Any area</option>
+      {TERRITORIES.map((t) => <option value={t.id} selected={filter.territory === t.id}>{t.label}</option>)}
+    </select>
+    <select name="owner" aria-label="Owner" class:list={{ on: filter.owner }}>
+      <option value="">Anyone</option>
+      {users.map((u) => <option value={u.id} selected={filter.owner === u.id}>{u.name}</option>)}
+      <option value="none" selected={filter.owner === "none"}>No owner yet</option>
+    </select>
+    {filtered && <a class="btn small" href={filter.show === "closed" ? "/pipeline?show=closed" : "/pipeline"}>Clear</a>}
+    <noscript><button class="btn small" type="submit">Apply</button></noscript>
+  </form>
+
+  <nav class="stage-tabs" aria-label="Stages">
+    {columns.map((col, i) => <a href={`#${col.id}`} data-stage={col.id} class:list={{ on: i === 0 }}>{col.label}<span class="n">{col.opps.length}</span></a>)}
+  </nav>
+
+  <div class="board" id="board">
+    {
+      columns.map((col) => (
+        <section class="col" id={col.id} data-stage={col.id} aria-label={col.label}>
+          <h2>{col.label} <span class="n">{col.opps.length}</span></h2>
+          <div class="stack">
+            {col.opps.map((opp) => <Ticket opp={opp} showStage={false} draggable />)}
+            {col.opps.length === 0 && <p class="none">{filtered ? "Nothing here with these filters" : col.hint}</p>}
+          </div>
+        </section>
+      ))
+    }
+  </div>
+</App>
+
+<script>
+  // Filters apply as soon as one changes.
+  const filters = document.getElementById("filters") as HTMLFormElement | null;
+  filters?.addEventListener("change", () => {
+    for (const el of Array.from(filters.getElementsByTagName("select"))) if (!el.value) el.disabled = true;
+    filters.submit();
+  });
+
+  // Phone: the stage tabs follow the column on screen, and tapping one swipes to it.
+  const board = document.getElementById("board")!;
+  const tabs = Array.from(document.querySelectorAll<HTMLAnchorElement>(".stage-tabs a"));
+  const cols = Array.from(board.querySelectorAll<HTMLElement>(".col"));
+  const light = (stage: string) => {
+    for (const tab of tabs) {
+      const on = tab.dataset.stage === stage;
+      tab.classList.toggle("on", on);
+      if (on) tab.scrollIntoView({ block: "nearest", inline: "center" });
+    }
+  };
+  const goTo = (stage: string, smooth: boolean) => {
+    const col = cols.find((c) => c.dataset.stage === stage);
+    if (col) board.scrollTo({ left: col.offsetLeft - board.offsetLeft, behavior: smooth ? "smooth" : "auto" });
+  };
+  for (const tab of tabs) {
+    tab.addEventListener("click", (event) => {
+      event.preventDefault();
+      goTo(tab.dataset.stage!, true);
+      history.replaceState(null, "", `#${tab.dataset.stage}`);
+    });
+  }
+  let ticking = false;
+  board.addEventListener("scroll", () => {
+    if (ticking) return;
+    ticking = true;
+    requestAnimationFrame(() => {
+      ticking = false;
+      const mid = board.scrollLeft + board.clientWidth / 2;
+      const col = cols.find((c) => c.offsetLeft - board.offsetLeft <= mid && mid < c.offsetLeft - board.offsetLeft + c.offsetWidth + 12);
+      if (col) light(col.dataset.stage!);
+    });
+  });
+  if (location.hash) {
+    const stage = location.hash.slice(1);
+    goTo(stage, false);
+    light(stage);
+  }
+
+  // Desktop: drag a ticket to another column to change its stage.
+  let dragged: HTMLElement | null = null;
+  board.addEventListener("dragstart", (event) => {
+    dragged = (event.target as HTMLElement).closest<HTMLElement>(".ticket");
+    if (!dragged) return;
+    dragged.classList.add("dragging");
+    event.dataTransfer?.setData("text/plain", dragged.dataset.id ?? "");
+    if (event.dataTransfer) event.dataTransfer.effectAllowed = "move";
+  });
+  board.addEventListener("dragend", () => {
+    dragged?.classList.remove("dragging");
+    dragged = null;
+    for (const col of cols) col.classList.remove("over");
+  });
+  for (const col of cols) {
+    col.addEventListener("dragover", (event) => {
+      if (!dragged) return;
+      event.preventDefault();
+      col.classList.add("over");
+    });
+    col.addEventListener("dragleave", (event) => {
+      if (!col.contains(event.relatedTarget as Node)) col.classList.remove("over");
+    });
+    col.addEventListener("drop", async (event) => {
+      event.preventDefault();
+      col.classList.remove("over");
+      const ticket = dragged;
+      const from = ticket?.closest<HTMLElement>(".col");
+      if (!ticket || !from || from === col) return;
+      const response = await fetch(`/api/opportunities/${ticket.dataset.id}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ stage: col.dataset.stage }),
+      }).catch(() => null);
+      // Reload either way: on success to show true counts, on failure to put the ticket back.
+      if (!response?.ok) alert("That move didn't save. The board will reload.");
+      location.reload();
+    });
+  }
+</script>

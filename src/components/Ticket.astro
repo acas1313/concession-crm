@@ -1,0 +1,46 @@
+---
+/** One lead as a ticket: grade and score on the stub, the essentials on the body. */
+import { stageLabel } from "../lib/constants";
+import type { Opp } from "../lib/opps";
+import { daysUntil, fmtDate, fmtRange, place, relDay } from "../lib/util";
+
+interface Props {
+  opp: Opp;
+  /** Hide the stage chip where the surrounding column already says it. */
+  showStage?: boolean;
+  draggable?: boolean;
+}
+const { opp, showStage = true, draggable = false } = Astro.props;
+const where = [opp.company_name && opp.company_name !== opp.title ? opp.company_name : null, place(opp.city, opp.state)].filter(Boolean).join(" · ");
+const closed = opp.stage === "done" || opp.stage === "lost";
+const deadlineIn = opp.application_deadline && !closed && opp.stage !== "booked" ? daysUntil(opp.application_deadline) : null;
+const showDeadline = deadlineIn !== null && deadlineIn <= 30 && opp.application_status !== "submitted" && opp.application_status !== "accepted";
+const due = opp.next_action_date && !closed ? daysUntil(opp.next_action_date) : null;
+const stageClass = opp.stage === "booked" || opp.stage === "done" ? "ok" : opp.stage === "replied" ? "hot" : "";
+---
+
+<a class="ticket" href={`/o/${opp.id}`} data-id={opp.id} draggable={draggable ? "true" : undefined}>
+  <div class:list={["stub", `tier-${opp.tier ?? "none"}`]}>
+    <span class="grade" aria-hidden="true">{opp.tier ?? "–"}</span>
+    {opp.score !== null && <span class="score">{Math.round(opp.score)}</span>}
+    <span class="sr">{opp.tier ? `Grade ${opp.tier}, score ${Math.round(opp.score ?? 0)}` : "Not scored"}</span>
+  </div>
+  <div class="body">
+    <p class="title">{opp.title}</p>
+    {where && <p class="where">{where}</p>}
+    <div class="meta">
+      {showStage && <span class:list={["chip", stageClass]}>{stageLabel(opp.stage)}</span>}
+      {opp.start_date && <span class="chip">{fmtRange(opp.start_date, opp.end_date)}</span>}
+      {showDeadline && <span class:list={["chip", deadlineIn! < 0 ? "hot" : "soon"]}>Apply by {fmtDate(opp.application_deadline)}</span>}
+      {opp.owner_name && <span class="chip">{opp.owner_name.split(" ")[0]}</span>}
+    </div>
+    {
+      opp.next_action && !closed && (
+        <p class="next">
+          <b>Next:</b> {opp.next_action}
+          {due !== null && <span class:list={[due <= 0 ? "warn" : "muted"]}> · {relDay(opp.next_action_date!)}</span>}
+        </p>
+      )
+    }
+  </div>
+</a>
