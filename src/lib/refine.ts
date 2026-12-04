@@ -190,6 +190,7 @@ export async function applyRefinements(runId: string | null, results: unknown[])
     // ── Contacts: add the ones not already in the CRM ─────────────────────
     const contacts = Array.isArray(r.contacts) ? r.contacts : [];
     let added = 0;
+    const seenEmails = new Set<string>();
     for (const rawContact of contacts.slice(0, 25)) {
       const c = obj(rawContact);
       if (!c || !opp.company_id) continue;
@@ -197,6 +198,9 @@ export async function applyRefinements(runId: string | null, results: unknown[])
       const phone = str(c.phone, 40);
       const name = str(c.name, 160);
       if (!email && !phone) continue;
+      // The same address can arrive twice in one report (different spellings that clean up the same).
+      if (email && seenEmails.has(email)) continue;
+      if (email) seenEmails.add(email);
       if (email && (await first("SELECT id FROM contacts WHERE email = ?", email))) continue;
       if (!email && phone && (await first("SELECT id FROM contacts WHERE company_id = ? AND phone = ?", opp.company_id, phone))) continue;
       statements.push(
