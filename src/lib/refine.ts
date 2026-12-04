@@ -148,9 +148,9 @@ export async function applyRefinements(runId: string | null, results: unknown[])
         stmt(
           `UPDATE companies SET website = COALESCE(website, ?), domain = COALESCE(domain, ?), phone = COALESCE(phone, ?), address = COALESCE(address, ?),
              city = COALESCE(city, ?), state = COALESCE(state, ?), lat = COALESCE(lat, ?), lng = COALESCE(lng, ?),
-             instagram = COALESCE(instagram, ?), facebook = COALESCE(facebook, ?), updated_at = ? WHERE id = ?`,
+             instagram = COALESCE(instagram, ?), facebook = COALESCE(facebook, ?), tiktok = COALESCE(tiktok, ?), updated_at = ? WHERE id = ?`,
           domain ? website : null, domain, str(co.phone, 40), str(co.address, 300), str(co.city, 120), state, lat, lng,
-          normalizeUrl(co.instagram), normalizeUrl(co.facebook), now, opp.company_id,
+          normalizeUrl(co.instagram), normalizeUrl(co.facebook), normalizeUrl(co.tiktok), now, opp.company_id,
         ),
       );
     }
@@ -159,7 +159,8 @@ export async function applyRefinements(runId: string | null, results: unknown[])
     // Only when the event is in the company's own town: a promoter's office is not where its fairs happen.
     if (opp.distance_miles === null && lat !== null && lng !== null && r.distance_from_company !== false) {
       const miles = Math.round(milesBetween(settings.home, { lat, lng }));
-      statements.push(stmt("UPDATE opportunities SET distance_miles = ?, territory = COALESCE(territory, ?) WHERE id = ?", miles, territoryFor(miles, state), oppId));
+      // The area is worked out from distance whenever distance is known (it was only a guess from the state before).
+      statements.push(stmt("UPDATE opportunities SET distance_miles = ?, territory = ? WHERE id = ?", miles, territoryFor(miles, state), oppId));
     }
 
     // ── Event: attendance, website, hours ─────────────────────────────────

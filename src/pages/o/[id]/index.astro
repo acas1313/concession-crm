@@ -1,4 +1,5 @@
 ---
+import SocialLinks from "../../../components/SocialLinks.astro";
 import App from "../../../layouts/App.astro";
 import {
   applicationStatusLabel, CONFIDENCE_IDS, CONFIDENCES, CRITERIA, KIND_LABELS, LOG_KIND_IDS, LOG_KINDS, segmentLabel, STAGES,
@@ -72,8 +73,8 @@ const [event, company, contacts, timeline] = await Promise.all([
       )
     : null,
   opp.company_id
-    ? first<{ website: string | null; phone: string | null; source_url: string | null; retrieved_at: string | null; verification: string }>(
-        "SELECT website, phone, source_url, retrieved_at, verification FROM companies WHERE id = ?", opp.company_id,
+    ? first<{ website: string | null; phone: string | null; instagram: string | null; facebook: string | null; tiktok: string | null; source_url: string | null; retrieved_at: string | null; verification: string }>(
+        "SELECT website, phone, instagram, facebook, tiktok, source_url, retrieved_at, verification FROM companies WHERE id = ?", opp.company_id,
       )
     : null,
   opp.company_id
@@ -131,6 +132,14 @@ const whereLine = [event?.venue, place(opp.city, opp.state)].filter(Boolean).joi
       </div>
     </div>
   </div>
+
+  <SocialLinks
+    website={event?.website ?? company?.website}
+    instagram={company?.instagram}
+    facebook={company?.facebook}
+    tiktok={company?.tiktok}
+    editHref={opp.company_id ? `/c/${opp.company_id}#edit` : null}
+  />
 
   <form method="post" class="card" id="quick">
     <input type="hidden" name="_action" value="quick" />
