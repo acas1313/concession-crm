@@ -35,8 +35,8 @@ async function discardBody(request: Request): Promise<void> {
 }
 
 export const onRequest = defineMiddleware(async (context, next) => {
-  // The scraper's door: no browser sign-in, its own token, checked in the route.
-  if (context.url.pathname === "/api/import") return withHeaders(await next());
+  // The scraper's doors: no browser sign-in, its own token, checked in each route.
+  if (context.url.pathname === "/api/import" || context.url.pathname.startsWith("/api/refine/")) return withHeaders(await next());
 
   const email =
     (import.meta.env.DEV ? devEmail(context.url, __DEV_USER_EMAIL__) : null) ??

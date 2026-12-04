@@ -5,26 +5,13 @@
  * The record format and matching rules are in docs/IMPORT.md.
  */
 import type { APIRoute } from "astro";
-import { env } from "cloudflare:workers";
 import { importRecords, MAX_IMPORT_RECORDS } from "../../lib/import";
+import { hasImportToken } from "../../lib/token";
 
 const json = (body: unknown, status = 200) => Response.json(body, { status, headers: { "Cache-Control": "no-store" } });
 
-/** Compares without leaking where the strings differ. */
-async function sameSecret(a: string, b: string): Promise<boolean> {
-  const enc = new TextEncoder();
-  const [ha, hb] = await Promise.all([crypto.subtle.digest("SHA-256", enc.encode(a)), crypto.subtle.digest("SHA-256", enc.encode(b))]);
-  const [x, y] = [new Uint8Array(ha), new Uint8Array(hb)];
-  let diff = 0;
-  for (let i = 0; i < x.length; i++) diff |= x[i]! ^ y[i]!;
-  return diff === 0;
-}
-
 export const POST: APIRoute = async ({ request }) => {
-  const expected = (env.IMPORT_TOKEN ?? "").trim();
-  const given = request.headers.get("authorization")?.match(/^Bearer\s+(.+)$/i)?.[1]?.trim() ?? "";
-  // No token configured = the door is shut, not open.
-  if (expected.length < 16 || !given || !(await sameSecret(expected, given))) {
+  if (!(await hasImportToken(request))) {
     try {
       await request.arrayBuffer();
     } catch {

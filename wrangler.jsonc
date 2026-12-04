@@ -25,6 +25,10 @@
     }
   ],
 
+  // The scraper repository whose "refine" GitHub Actions job the Refine button starts.
+  // The button also needs the GITHUB_DISPATCH_TOKEN secret; without it the button explains what's missing.
+  "vars": { "REFINE_REPO": "acas1313/concession-scraper" },
+
   // Everything the owner of the Cloudflare account must provide.
   // Locally: .env (copy .env.example). Production: `npx wrangler secret put NAME`.
   "secrets": {

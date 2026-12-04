@@ -1,0 +1,95 @@
+---
+/** Refine leads: research new leads in depth with one button (the scraper runs on GitHub). */
+import App from "../../layouts/App.astro";
+import { first } from "../../lib/db";
+import { recentRuns, startRun } from "../../lib/refine";
+import { getSettings } from "../../lib/settings";
+import { fmtWhen } from "../../lib/util";
+
+let flash = "";
+let bad = false;
+if (Astro.request.method === "POST") {
+  const form = await Astro.request.formData();
+  const scope = form.get("scope") === "all" ? "all" : "new";
+  const result = await startRun(scope, Astro.locals.user.id);
+  if (result.ok) return Astro.redirect("/settings/refine?started=1", 303);
+  flash = result.message;
+  bad = true;
+}
+if (Astro.url.searchParams.get("started")) flash = "Started. Each lead is updated as soon as it's researched; this page refreshes while it runs.";
+
+const settings = await getSettings();
+const counts = await first<{ fresh: number; active: number }>(
+  "SELECT SUM(CASE WHEN refined_at IS NULL THEN 1 ELSE 0 END) AS fresh, COUNT(*) AS active FROM opportunities WHERE stage NOT IN ('done', 'lost')",
+);
+const runs = await recentRuns();
+const running = runs.some((r) => r.status === "requested" || r.status === "running");
+const statusLabel: Record<string, string> = { requested: "Starting", running: "Running", done: "Finished", failed: "Stopped" };
+---
+
+<App title="Refine leads" nav="settings">
+  {running && <meta http-equiv="refresh" content="30" />}
+  <a class="back" href="/settings">‹ Settings</a>
+  <header class="head">
+    <div class="titles">
+      <h1>Refine leads</h1>
+      <p class="sub">Research each lead in depth: its website, every public contact, expected crowd size, and vendor rules.</p>
+    </div>
+  </header>
+
+  {flash && <p class:list={["flash", { bad }]}>{flash}</p>}
+  {settings.paused && <p class="flash bad">Everything is paused. Refining won't start until it's turned back on.</p>}
+
+  <section class="section">
+    <div class="card form">
+      <p>
+        <b>{counts?.fresh ?? 0}</b> of {counts?.active ?? 0} open leads haven't been researched yet.
+      </p>
+      <p class="muted">
+        Findings only fill empty fields; nothing you typed is changed. Every finding is added to the lead's history with the page it came from.
+        Claude's estimated grades are updated with what's found; grades you set yourself are left alone.
+      </p>
+      <form method="post" class="row">
+        <input type="hidden" name="scope" value="new" />
+        <button class="btn primary" type="submit" disabled={running || settings.paused || !counts?.fresh}>Refine new leads</button>
+      </form>
+      <details class="fold">
+        <summary>Research every lead again</summary>
+        <form method="post" class="inner form">
+          <input type="hidden" name="scope" value="all" />
+          <p class="muted">Takes longer and uses more Google searches. Useful a few months on, when events post new dates and vendor details.</p>
+          <button class="btn" type="submit" disabled={running || settings.paused}>Refine all open leads</button>
+        </form>
+      </details>
+    </div>
+  </section>
+
+  <section class="section">
+    <h2>Recent runs</h2>
+    {
+      runs.length === 0 ? (
+        <p class="muted">None yet.</p>
+      ) : (
+        <div class="list">
+          {runs.map((r) => (
+            <div class="rowlink">
+              <span>
+                <span class="t">
+                  {statusLabel[r.status] ?? r.status} · {r.scope === "all" ? "all leads" : "new leads"}
+                </span>
+                <br />
+                <span class="s">
+                  {fmtWhen(r.requested_at)}
+                  {r.requested_by_name ? ` by ${r.requested_by_name}` : ""} · {r.leads_refined}
+                  {r.leads_total !== null ? ` of ${r.leads_total}` : ""} researched
+                  {r.searches_used ? ` · ${r.searches_used} Google searches` : ""}
+                  {r.message ? ` · ${r.message}` : ""}
+                </span>
+              </span>
+            </div>
+          ))}
+        </div>
+      )
+    }
+  </section>
+</App>
