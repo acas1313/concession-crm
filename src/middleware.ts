@@ -34,7 +34,10 @@ async function discardBody(request: Request): Promise<void> {
   }
 }
 
-const MACHINE_DOORS = new Set(["/api/import", "/api/status", "/api/facebook/watchlist", "/api/facebook/communities", "/api/facebook/found", "/api/facebook/webhook"]);
+const MACHINE_DOORS = new Set([
+  "/api/import", "/api/status", "/api/facebook/watchlist", "/api/facebook/communities", "/api/facebook/found", "/api/facebook/webhook",
+  "/api/linkedin/titles", "/api/linkedin/found",
+]);
 
 export const onRequest = defineMiddleware(async (context, next) => {
   // Machine doors: no browser sign-in. The scraper's carry the import token and Meta's webhook

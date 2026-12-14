@@ -12,10 +12,11 @@ import { env } from "cloudflare:workers";
 import { CRITERIA } from "./constants";
 import { all, batch, first, run, stmt } from "./db";
 import { milesBetween, territoryFor } from "./geo";
+import { authorityOf, companyPageUrl, profileUrl } from "./linkedin";
 import { activity, scoreStatement } from "./opps";
 import { parseRatings, type Ratings } from "./scoring";
 import { getSettings } from "./settings";
-import { newId, normalizeDomain, normalizeEmail, normalizeState, normalizeUrl, nowIso, num, str, text } from "./util";
+import { nameKey, newId, normalizeDomain, normalizeEmail, normalizeState, normalizeUrl, nowIso, num, str, text } from "./util";
 
 export const REFINE_BATCH = 25;
 const ESTIMATE_PREFIX = "Estimated by Claude";
@@ -31,20 +32,36 @@ export interface QueueLead {
   notes: string | null;
   n_contacts: number;
   n_named: number;
-  company: { id: string | null; name: string | null; website: string | null; phone: string | null; address: string | null; city: string | null; state: string | null; segment: string | null; lat: number | null; lng: number | null };
+  company: {
+    id: string | null; name: string | null; website: string | null; phone: string | null; address: string | null; city: string | null; state: string | null;
+    segment: string | null; lat: number | null; lng: number | null; linkedin: string | null; linkedin_checked_at: string | null;
+  };
   event: { id: string | null; name: string | null; start_date: string | null; end_date: string | null; venue: string | null; city: string | null; state: string | null; website: string | null; source_url: string | null; attendance: number | null; recurrence: string | null } | null;
   contact_emails: string[];
+  /** Everyone already on file for the company, so a lookup doesn't send the same person back. */
+  contacts: { name: string | null; role: string | null; email: string | null; linkedin: string | null; authority: string }[];
   ratings: Ratings;
   ratings_are_estimates: boolean;
 }
 
-/** Leads waiting for refinement: never refined ("new"), or every lead ("all"), oldest refinement first. */
-export async function refineQueue(scope: "new" | "all", limit = 500): Promise<QueueLead[]> {
+export type RefineScope = "new" | "all" | "linkedin";
+
+/**
+ * Leads waiting for refinement: never refined ("new"), every lead ("all"), oldest refinement first; or
+ * "linkedin": leads whose company has never been looked up on LinkedIn, those with no named contact first.
+ */
+export async function refineQueue(scope: RefineScope, limit = 500): Promise<QueueLead[]> {
+  const where = scope === "new" ? "AND o.refined_at IS NULL" : scope === "linkedin" ? "AND o.company_id IS NOT NULL AND c.linkedin_checked_at IS NULL" : "";
+  const order = scope === "linkedin" ? "n_named_any > 0, o.created_at" : "o.refined_at IS NOT NULL, o.refined_at, o.created_at";
   const rows = await all<Record<string, unknown>>(
     `SELECT o.id, o.title, o.segment, o.application_url, o.source_url, o.refined_at, o.ratings, o.score_note, o.score, o.notes,
             e.recurrence, c.lng AS c_lng,
             (SELECT COUNT(*) FROM contacts k WHERE k.company_id = o.company_id) AS n_contacts,
             (SELECT COUNT(*) FROM contacts k WHERE k.company_id = o.company_id AND k.name IS NOT NULL AND k.email IS NOT NULL) AS n_named,
+            (SELECT COUNT(*) FROM contacts k WHERE k.company_id = o.company_id AND k.name IS NOT NULL) AS n_named_any,
+            c.linkedin AS c_linkedin, c.linkedin_checked_at AS c_linkedin_checked_at,
+            (SELECT json_group_array(json_object('name', k.name, 'role', k.role, 'email', k.email, 'linkedin', k.linkedin, 'authority', k.authority))
+               FROM contacts k WHERE k.company_id = o.company_id) AS contacts_json,
             c.id AS c_id, c.name AS c_name, c.website AS c_website, c.phone AS c_phone, c.address AS c_address, c.city AS c_city,
             c.state AS c_state, c.segment AS c_segment, c.lat AS c_lat,
             e.id AS e_id, e.name AS e_name, e.start_date, e.end_date, e.venue, e.city AS e_city, e.state AS e_state,
@@ -54,8 +71,8 @@ export async function refineQueue(scope: "new" | "all", limit = 500): Promise<Qu
        FROM opportunities o
        LEFT JOIN companies c ON c.id = o.company_id
        LEFT JOIN events e ON e.id = o.event_id
-      WHERE o.stage NOT IN ('done', 'lost') ${scope === "new" ? "AND o.refined_at IS NULL" : ""}
-      ORDER BY o.refined_at IS NOT NULL, o.refined_at, o.created_at
+      WHERE o.stage NOT IN ('done', 'lost') ${where}
+      ORDER BY ${order}
       LIMIT ?`,
     limit,
   );
@@ -77,6 +94,7 @@ export async function refineQueue(scope: "new" | "all", limit = 500): Promise<Qu
         phone: (r.c_phone as string) ?? null, address: (r.c_address as string) ?? null, city: (r.c_city as string) ?? null,
         state: (r.c_state as string) ?? null, segment: (r.c_segment as string) ?? null,
         lat: (r.c_lat as number) ?? null, lng: (r.c_lng as number) ?? null,
+        linkedin: (r.c_linkedin as string) ?? null, linkedin_checked_at: (r.c_linkedin_checked_at as string) ?? null,
       },
       event: r.e_id
         ? {
@@ -87,6 +105,7 @@ export async function refineQueue(scope: "new" | "all", limit = 500): Promise<Qu
           }
         : null,
       contact_emails: r.emails ? String(r.emails).split(",") : [],
+      contacts: r.contacts_json ? (JSON.parse(String(r.contacts_json)) as QueueLead["contacts"]) : [],
       ratings,
       // Only Claude's own estimates may be revised; once an owner has rated a lead, its ratings are theirs.
       ratings_are_estimates: Number(r.owner_scored) === 0 && (Object.keys(ratings).length === 0 || String(r.score_note ?? "").startsWith(ESTIMATE_PREFIX)),
@@ -116,8 +135,8 @@ export async function applyRefinements(runId: string | null, results: unknown[])
       out.errors.push({ opportunity_id: oppId, error: "needs opportunity_id" });
       continue;
     }
-    const opp = await first<{ id: string; company_id: string | null; event_id: string | null; distance_miles: number | null; ratings: string; score_note: string | null }>(
-      "SELECT id, company_id, event_id, distance_miles, ratings, score_note FROM opportunities WHERE id = ?",
+    const opp = await first<{ id: string; company_id: string | null; event_id: string | null; distance_miles: number | null; ratings: string; score_note: string | null; c_state: string | null }>(
+      "SELECT o.id, o.company_id, o.event_id, o.distance_miles, o.ratings, o.score_note, c.state AS c_state FROM opportunities o LEFT JOIN companies c ON c.id = o.company_id WHERE o.id = ?",
       oppId,
     );
     if (!opp) {
@@ -144,15 +163,22 @@ export async function applyRefinements(runId: string | null, results: unknown[])
       if (lat !== null && (lat < -90 || lat > 90)) lat = null;
       if (lng !== null && (lng < -180 || lng > 180)) lng = null;
       state = normalizeState(co.state);
+      let liPage = companyPageUrl(co.linkedin);
+      if (liPage && (await first("SELECT id FROM companies WHERE linkedin = ? AND id != ?", liPage, opp.company_id))) liPage = null;
       statements.push(
         stmt(
           `UPDATE companies SET website = COALESCE(website, ?), domain = COALESCE(domain, ?), phone = COALESCE(phone, ?), address = COALESCE(address, ?),
              city = COALESCE(city, ?), state = COALESCE(state, ?), lat = COALESCE(lat, ?), lng = COALESCE(lng, ?),
-             instagram = COALESCE(instagram, ?), facebook = COALESCE(facebook, ?), tiktok = COALESCE(tiktok, ?), updated_at = ? WHERE id = ?`,
+             instagram = COALESCE(instagram, ?), facebook = COALESCE(facebook, ?), tiktok = COALESCE(tiktok, ?), linkedin = COALESCE(linkedin, ?),
+             updated_at = ? WHERE id = ?`,
           domain ? website : null, domain, str(co.phone, 40), str(co.address, 300), str(co.city, 120), state, lat, lng,
-          normalizeUrl(co.instagram), normalizeUrl(co.facebook), normalizeUrl(co.tiktok), now, opp.company_id,
+          normalizeUrl(co.instagram), normalizeUrl(co.facebook), normalizeUrl(co.tiktok), liPage, now, opp.company_id,
         ),
       );
+    }
+    // The scraper's LinkedIn lookup marks the company as looked up, found or not, so it isn't searched again.
+    if (r.linkedin_checked === true && opp.company_id) {
+      statements.push(stmt("UPDATE companies SET linkedin_checked_at = ? WHERE id = ?", now, opp.company_id));
     }
 
     // Distance and territory, once the place is known.
@@ -160,17 +186,19 @@ export async function applyRefinements(runId: string | null, results: unknown[])
     if (opp.distance_miles === null && lat !== null && lng !== null && r.distance_from_company !== false) {
       const miles = Math.round(milesBetween(settings.home, { lat, lng }));
       // The area is worked out from distance whenever distance is known (it was only a guess from the state before).
-      statements.push(stmt("UPDATE opportunities SET distance_miles = ?, territory = ? WHERE id = ?", miles, territoryFor(miles, state), oppId));
+      statements.push(stmt("UPDATE opportunities SET distance_miles = ?, territory = ? WHERE id = ?", miles, territoryFor(miles, state ?? opp.c_state), oppId));
     }
 
-    // ── Event: attendance, website, hours ─────────────────────────────────
+    // ── Event: attendance, website, hours, how often it repeats ───────────
     const ev = obj(r.event);
     if (ev && opp.event_id) {
       const attendance = num(ev.attendance);
       statements.push(
         stmt(
-          "UPDATE events SET attendance = COALESCE(attendance, ?), website = COALESCE(website, ?), hours = COALESCE(hours, ?), updated_at = ? WHERE id = ?",
-          attendance !== null && attendance > 0 && attendance < 5_000_000 ? Math.round(attendance) : null, normalizeUrl(ev.website), str(ev.hours, 120), now, opp.event_id,
+          `UPDATE events SET attendance = COALESCE(attendance, ?), website = COALESCE(website, ?), hours = COALESCE(hours, ?),
+             recurrence = COALESCE(recurrence, ?), updated_at = ? WHERE id = ?`,
+          attendance !== null && attendance > 0 && attendance < 5_000_000 ? Math.round(attendance) : null, normalizeUrl(ev.website), str(ev.hours, 120),
+          str(ev.recurrence, 120), now, opp.event_id,
         ),
       );
     }
@@ -190,26 +218,53 @@ export async function applyRefinements(runId: string | null, results: unknown[])
     // ── Contacts: add the ones not already in the CRM ─────────────────────
     const contacts = Array.isArray(r.contacts) ? r.contacts : [];
     let added = 0;
+    let topped = 0;
     const seenEmails = new Set<string>();
+    const seenLinkedin = new Set<string>();
+    const companyPeople = opp.company_id
+      ? await all<{ id: string; name: string | null }>("SELECT id, name FROM contacts WHERE company_id = ? AND name IS NOT NULL", opp.company_id)
+      : [];
     for (const rawContact of contacts.slice(0, 25)) {
       const c = obj(rawContact);
       if (!c || !opp.company_id) continue;
       const email = normalizeEmail(c.email);
       const phone = str(c.phone, 40);
       const name = str(c.name, 160);
-      if (!email && !phone) continue;
-      // The same address can arrive twice in one report (different spellings that clean up the same).
+      const linkedin = profileUrl(c.linkedin);
+      const role = str(c.role, 120);
+      // A LinkedIn decision-maker with no public email yet is still worth keeping: name + profile is enough.
+      if (!email && !phone && !(name && linkedin)) continue;
+      // The same address or profile can arrive twice in one report (different spellings that clean up the same).
       if (email && seenEmails.has(email)) continue;
+      if (linkedin && seenLinkedin.has(linkedin)) continue;
       if (email) seenEmails.add(email);
-      if (email && (await first("SELECT id FROM contacts WHERE email = ?", email))) continue;
-      if (!email && phone && (await first("SELECT id FROM contacts WHERE company_id = ? AND phone = ?", opp.company_id, phone))) continue;
+      if (linkedin) seenLinkedin.add(linkedin);
+      const emailOwner = email ? await first<{ id: string }>("SELECT id FROM contacts WHERE email = ?", email) : null;
+      const liOwner = linkedin ? await first<{ id: string }>("SELECT id FROM contacts WHERE linkedin = ?", linkedin) : null;
+      if (!email && !linkedin && phone && (await first("SELECT id FROM contacts WHERE company_id = ? AND phone = ?", opp.company_id, phone))) continue;
+      const authority = authorityOf(c.authority, role, name, email);
+      // Someone already on file (same email, LinkedIn profile, or name at this company): fill their blanks instead of adding them twice.
+      const sameId =
+        emailOwner?.id ?? liOwner?.id ?? (name ? companyPeople.find((p) => p.id && p.name && nameKey(p.name) === nameKey(name))?.id : undefined);
+      if (sameId) {
+        statements.push(
+          stmt(
+            `UPDATE contacts SET name = COALESCE(name, ?), role = COALESCE(role, ?), email = COALESCE(email, ?), phone = COALESCE(phone, ?),
+               linkedin = COALESCE(linkedin, ?), authority = CASE WHEN authority = 'unknown' THEN ? ELSE authority END, updated_at = ? WHERE id = ?`,
+            name, role, emailOwner && emailOwner.id !== sameId ? null : email, phone, liOwner && liOwner.id !== sameId ? null : linkedin, authority, now, sameId,
+          ),
+        );
+        topped += 1;
+        continue;
+      }
       statements.push(
         stmt(
-          `INSERT INTO contacts (id, company_id, name, role, email, phone, source_url, retrieved_at, verification, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'unknown', ?, ?)`,
-          newId(), opp.company_id, name, str(c.role, 120), email, phone, normalizeUrl(c.source_url), now.slice(0, 10), now, now,
+          `INSERT INTO contacts (id, company_id, name, role, email, phone, linkedin, authority, source_url, retrieved_at, verification, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'unknown', ?, ?)`,
+          newId(), opp.company_id, name, role, email, phone, linkedin, authority, normalizeUrl(c.source_url), now.slice(0, 10), now, now,
         ),
       );
+      if (name) companyPeople.push({ id: "", name });
       added += 1;
     }
 
@@ -242,11 +297,12 @@ export async function applyRefinements(runId: string | null, results: unknown[])
         opportunityId: oppId,
         companyId: opp.company_id,
         kind: "edit",
-        subject: `Refined by Claude${added ? `: ${added} new contact${added === 1 ? "" : "s"}` : ""}`,
+        subject: `${r.linkedin_checked === true ? "LinkedIn lookup by Claude" : "Refined by Claude"}${added ? `: ${added} new contact${added === 1 ? "" : "s"}` : ""}${topped ? `${added ? "," : ":"} ${topped} topped up` : ""}`,
         body: body || "Researched; nothing new found.",
       }),
     );
-    statements.push(stmt("UPDATE opportunities SET refined_at = ? WHERE id = ?", now, oppId));
+    // A LinkedIn lookup is its own pass: it doesn't count as the website research the Refine button does.
+    if (r.linkedin_checked !== true) statements.push(stmt("UPDATE opportunities SET refined_at = ? WHERE id = ?", now, oppId));
 
     try {
       await batch(statements);
@@ -297,7 +353,7 @@ export async function updateRun(id: string, fields: { status?: string | null; le
  * Starts a refinement run: records it, then asks GitHub to run the scraper's "refine" job.
  * Needs the GITHUB_DISPATCH_TOKEN secret and REFINE_REPO (owner/name) on the Worker.
  */
-export async function startRun(scope: "new" | "all", userId: string): Promise<{ ok: boolean; message: string }> {
+export async function startRun(scope: RefineScope, userId: string): Promise<{ ok: boolean; message: string }> {
   const settings = await getSettings();
   if (settings.paused) return { ok: false, message: "Everything is paused. Turn it back on in Settings first." };
   // An optional secret: the button works only once it is set (docs/REFINE.md).

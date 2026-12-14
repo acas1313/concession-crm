@@ -8,16 +8,18 @@ interface Props {
   instagram?: string | null;
   facebook?: string | null;
   tiktok?: string | null;
+  linkedin?: string | null;
   /** Where to add accounts when none are known yet. */
   editHref?: string | null;
 }
-const { website, instagram, facebook, tiktok, editHref } = Astro.props;
+const { website, instagram, facebook, tiktok, linkedin, editHref } = Astro.props;
 
 /** "@handle" from a profile link, or the site's name for a website. */
-function handle(url: string, kind: "instagram" | "facebook" | "tiktok" | "web"): string {
+function handle(url: string, kind: Kind): string {
   try {
     const u = new URL(url);
     if (kind === "web") return u.hostname.replace(/^www\./, "");
+    if (kind === "linkedin") return u.pathname.split("/").filter(Boolean)[1] ?? "Company page";
     const first = u.pathname.split("/").filter(Boolean)[0] ?? "";
     if (!first || first === "profile.php") return kind === "facebook" ? "Facebook page" : "Profile";
     return first.startsWith("@") ? first : `@${first}`;
@@ -26,12 +28,14 @@ function handle(url: string, kind: "instagram" | "facebook" | "tiktok" | "web"):
   }
 }
 
+type Kind = "instagram" | "facebook" | "tiktok" | "linkedin" | "web";
 const links = [
   instagram && { kind: "instagram" as const, label: "Instagram", url: instagram },
   tiktok && { kind: "tiktok" as const, label: "TikTok", url: tiktok },
   facebook && { kind: "facebook" as const, label: "Facebook", url: facebook },
+  linkedin && { kind: "linkedin" as const, label: "LinkedIn", url: linkedin },
   website && { kind: "web" as const, label: "Website", url: website },
-].filter((l): l is { kind: "instagram" | "tiktok" | "facebook" | "web"; label: string; url: string } => Boolean(l));
+].filter((l): l is { kind: Kind; label: string; url: string } => Boolean(l));
 const socialCount = links.filter((l) => l.kind !== "web").length;
 ---
 
@@ -63,6 +67,11 @@ const socialCount = links.filter((l) => l.kind !== "web").length;
                   <path d="M16.6 2h-3.2v13.2a2.9 2.9 0 1 1-2.9-2.9c.3 0 .6 0 .9.1V9.1a6.2 6.2 0 1 0 5.2 6.1V8.6a7.6 7.6 0 0 0 4.4 1.4V6.8a4.4 4.4 0 0 1-4.4-4.4z" />
                 </svg>
               )}
+              {l.kind === "linkedin" && (
+                <svg viewBox="0 0 24 24" fill="currentColor">
+                  <path d="M4.98 3.5a2.5 2.5 0 1 1 0 5 2.5 2.5 0 0 1 0-5zM3 9.5h4V21H3zM9.5 9.5h3.8v1.6h.1c.5-1 1.8-2 3.8-2 4 0 4.8 2.6 4.8 6V21h-4v-5.2c0-1.2 0-2.9-1.8-2.9s-2 1.4-2 2.8V21h-4z" />
+                </svg>
+              )}
               {l.kind === "web" && (
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                   <circle cx="12" cy="12" r="9" />
@@ -82,7 +91,7 @@ const socialCount = links.filter((l) => l.kind !== "web").length;
   {
     socialCount === 0 && links.length > 0 && (
       <p class="social-none" style="margin-top:8px">
-        No Instagram, TikTok or Facebook found yet.
+        No Instagram, TikTok, Facebook or LinkedIn found yet.
         {editHref && <>{" "}<a href={editHref}>Add them</a></>}
       </p>
     )
@@ -153,6 +162,7 @@ const socialCount = links.filter((l) => l.kind !== "web").length;
   .social-link.instagram { background: linear-gradient(45deg, #f09433, #dc2743 50%, #bc1888); }
   .social-link.facebook { background: #1877f2; }
   .social-link.tiktok { background: #111; }
+  .social-link.linkedin { background: #0a66c2; }
   .social-link.web { background: var(--sunk); color: var(--ink); }
   .social-icon { display: grid; place-items: center; width: 34px; height: 34px; flex: none; }
   .social-icon svg { width: 26px; height: 26px; }

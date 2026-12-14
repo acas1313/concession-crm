@@ -17,10 +17,12 @@ const REGIONAL_STATES = new Set(["NJ", "NY", "PA", "CT"]);
 const EXTENDED_STATES = new Set(["DE", "MD", "MA", "RI"]);
 
 /**
- * Local is within 50 miles. Beyond that, distance decides when coordinates are
+ * Florida is a target market of its own: any Florida lead is "florida", whatever the distance.
+ * Otherwise local is within 50 miles. Beyond that, distance decides when coordinates are
  * known; otherwise the state does. Nothing known = null, never a guess.
  */
 export function territoryFor(miles: number | null, state: string | null): string | null {
+  if (state === "FL") return "florida";
   if (miles !== null) {
     if (miles <= 50) return "local";
     if (miles <= 125) return "regional";

@@ -10,7 +10,8 @@ let flash = "";
 let bad = false;
 if (Astro.request.method === "POST") {
   const form = await Astro.request.formData();
-  const scope = form.get("scope") === "all" ? "all" : "new";
+  const asked = form.get("scope");
+  const scope = asked === "all" || asked === "linkedin" ? asked : "new";
   const result = await startRun(scope, Astro.locals.user.id);
   if (result.ok) return Astro.redirect("/settings/refine?started=1", 303);
   flash = result.message;
@@ -19,8 +20,10 @@ if (Astro.request.method === "POST") {
 if (Astro.url.searchParams.get("started")) flash = "Started. Each lead is updated as soon as it's researched; this page refreshes while it runs.";
 
 const settings = await getSettings();
-const counts = await first<{ fresh: number; active: number }>(
-  "SELECT SUM(CASE WHEN refined_at IS NULL THEN 1 ELSE 0 END) AS fresh, COUNT(*) AS active FROM opportunities WHERE stage NOT IN ('done', 'lost')",
+const counts = await first<{ fresh: number; active: number; li: number }>(
+  `SELECT SUM(CASE WHEN o.refined_at IS NULL THEN 1 ELSE 0 END) AS fresh, COUNT(*) AS active,
+          SUM(CASE WHEN o.company_id IS NOT NULL AND c.linkedin_checked_at IS NULL THEN 1 ELSE 0 END) AS li
+     FROM opportunities o LEFT JOIN companies c ON c.id = o.company_id WHERE o.stage NOT IN ('done', 'lost')`,
 );
 const runs = await recentRuns();
 const running = runs.some((r) => r.status === "requested" || r.status === "running");
@@ -65,6 +68,23 @@ const statusLabel: Record<string, string> = { requested: "Starting", running: "R
   </section>
 
   <section class="section">
+    <h2>Decision-makers on LinkedIn</h2>
+    <div class="card form">
+      <p><b>{counts?.li ?? 0}</b> open leads' companies haven't been looked up on LinkedIn yet.</p>
+      <p class="muted">
+        Finds the people who approve food vendors (festival directors, vendor coordinators, owners…) through Google's public index of
+        LinkedIn, never by signing in. It then looks for their business email on the company's own website. An email is only saved when
+        a page lists it; nothing is guessed. Leads with no named contact go first, best kinds of lead first.
+      </p>
+      <form method="post" class="row">
+        <input type="hidden" name="scope" value="linkedin" />
+        <button class="btn primary" type="submit" disabled={running || settings.paused || !counts?.li}>Find decision-makers</button>
+        <a class="btn" href="/linkedin">LinkedIn board</a>
+      </form>
+    </div>
+  </section>
+
+  <section class="section">
     <h2>Recent runs</h2>
     {
       runs.length === 0 ? (
@@ -75,7 +95,7 @@ const statusLabel: Record<string, string> = { requested: "Starting", running: "R
             <div class="rowlink">
               <span>
                 <span class="t">
-                  {statusLabel[r.status] ?? r.status} · {r.scope === "all" ? "all leads" : "new leads"}
+                  {statusLabel[r.status] ?? r.status} · {r.scope === "all" ? "all leads" : r.scope === "linkedin" ? "LinkedIn lookup" : "new leads"}
                 </span>
                 <br />
                 <span class="s">

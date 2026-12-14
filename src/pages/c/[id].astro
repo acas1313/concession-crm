@@ -1,16 +1,18 @@
 ---
+import LinkedInLookup from "../../components/LinkedInLookup.astro";
 import SocialLinks from "../../components/SocialLinks.astro";
 import Ticket from "../../components/Ticket.astro";
 import App from "../../layouts/App.astro";
-import { SEGMENT_IDS, SEGMENTS, segmentLabel, VERIFICATION_IDS, VERIFICATIONS, verificationLabel } from "../../lib/constants";
+import { AUTHORITIES, AUTHORITY_IDS, SEGMENT_IDS, SEGMENTS, segmentLabel, VERIFICATION_IDS, VERIFICATIONS, verificationLabel } from "../../lib/constants";
 import { all, batch, first, run, stmt } from "../../lib/db";
+import { authorityFor, companyPageUrl, profileUrl } from "../../lib/linkedin";
 import { activity, listOpps } from "../../lib/opps";
 import { fmtDate, fmtRange, nameKey, newId, normalizeDomain, normalizeEmail, normalizeState, normalizeUrl, nowIso, place, str, telHref, text } from "../../lib/util";
 
 interface Company {
   id: string; name: string; website: string | null; domain: string | null; segment: string; phone: string | null; address: string | null;
   city: string | null; state: string | null; lat: number | null; lng: number | null; instagram: string | null; facebook: string | null;
-  tiktok: string | null; notes: string | null; source_url: string | null; retrieved_at: string | null; verification: string;
+  tiktok: string | null; linkedin: string | null; notes: string | null; source_url: string | null; retrieved_at: string | null; verification: string;
 }
 const id = Astro.params.id ?? "";
 const user = Astro.locals.user;
@@ -29,14 +31,18 @@ if (Astro.request.method === "POST") {
     const clash = domain ? await first<{ id: string; name: string }>("SELECT id, name FROM companies WHERE domain = ? AND id != ?", domain, id) : null;
     const segment = str(f("segment")) ?? "other";
     const verification = str(f("verification")) ?? "unknown";
+    const liPage = companyPageUrl(f("linkedin"));
+    const liClash = liPage ? await first<{ name: string }>("SELECT name FROM companies WHERE linkedin = ? AND id != ?", liPage, id) : null;
     if (!name) error = "The company needs a name.";
+    else if (str(f("linkedin")) && !liPage) error = "That LinkedIn link isn't a company page. It should look like linkedin.com/company/…";
+    else if (liClash) error = `${liClash.name} already has that LinkedIn page. If they're the same business, merge them below.`;
     else if (clash) error = `${clash.name} already has that website. If they're the same business, merge them below.`;
     else {
       await run(
         `UPDATE companies SET name = ?, name_key = ?, website = ?, domain = ?, segment = ?, phone = ?, address = ?, city = ?, state = ?, instagram = ?,
-           facebook = ?, tiktok = ?, notes = ?, verification = ?, updated_at = ? WHERE id = ?`,
+           facebook = ?, tiktok = ?, linkedin = ?, notes = ?, verification = ?, updated_at = ? WHERE id = ?`,
         name, nameKey(name), normalizeUrl(f("website")), domain, SEGMENT_IDS.includes(segment) ? segment : "other", str(f("phone"), 40), str(f("address"), 300),
-        str(f("city"), 120), normalizeState(f("state")), normalizeUrl(f("instagram")), normalizeUrl(f("facebook")), normalizeUrl(f("tiktok")), text(f("notes"), 4000),
+        str(f("city"), 120), normalizeState(f("state")), normalizeUrl(f("instagram")), normalizeUrl(f("facebook")), normalizeUrl(f("tiktok")), liPage, text(f("notes"), 4000),
         VERIFICATION_IDS.includes(verification) ? verification : "unknown", now, id,
       );
     }
@@ -45,20 +51,28 @@ if (Astro.request.method === "POST") {
     const email = normalizeEmail(f("email"));
     const name = str(f("name"), 160);
     const phone = str(f("phone"), 40);
+    const role = str(f("role"), 120);
+    const linkedin = profileUrl(f("linkedin"));
+    // The owner's pick wins; "work it out" applies the fixed title rules.
+    const picked = str(f("authority")) ?? "auto";
+    const authority = AUTHORITY_IDS.includes(picked) ? picked : authorityFor(role, { name, email });
     const clash = email ? await first<{ id: string }>("SELECT id FROM contacts WHERE email = ? AND id != ?", email, contactId ?? "") : null;
+    const liClash = linkedin ? await first<{ id: string }>("SELECT id FROM contacts WHERE linkedin = ? AND id != ?", linkedin, contactId ?? "") : null;
     if (f("delete") === "1" && contactId) await run("DELETE FROM contacts WHERE id = ? AND company_id = ?", contactId, id);
-    else if (!name && !email && !phone) error = "A contact needs a name, an email or a phone number.";
+    else if (!name && !email && !phone && !linkedin) error = "A contact needs a name, an email, a phone number or a LinkedIn profile.";
     else if (str(f("email")) && !email) error = "That email address doesn't look right.";
+    else if (str(f("linkedin")) && !linkedin) error = "That isn't a LinkedIn profile link. It should look like linkedin.com/in/…";
     else if (clash) error = "Someone else in the CRM already has that email.";
+    else if (liClash) error = "Someone else in the CRM already has that LinkedIn profile.";
     else if (contactId) {
       await run(
-        "UPDATE contacts SET name = ?, role = ?, email = ?, phone = ?, opted_out = ?, updated_at = ? WHERE id = ? AND company_id = ?",
-        name, str(f("role"), 120), email, phone, f("opted_out") === "1" ? 1 : 0, now, contactId, id,
+        "UPDATE contacts SET name = ?, role = ?, email = ?, phone = ?, linkedin = ?, authority = ?, opted_out = ?, updated_at = ? WHERE id = ? AND company_id = ?",
+        name, role, email, phone, linkedin, authority, f("opted_out") === "1" ? 1 : 0, now, contactId, id,
       );
     } else {
       await run(
-        "INSERT INTO contacts (id, company_id, name, role, email, phone, verification, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 'verified', ?, ?)",
-        newId(), id, name, str(f("role"), 120), email, phone, now, now,
+        "INSERT INTO contacts (id, company_id, name, role, email, phone, linkedin, authority, verification, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'verified', ?, ?)",
+        newId(), id, name, role, email, phone, linkedin, authority, now, now,
       );
     }
     if (!error) return Astro.redirect(`/c/${id}#contacts`, 303);
@@ -75,9 +89,10 @@ if (Astro.request.method === "POST") {
         stmt(
           `UPDATE companies SET website = COALESCE(website, ?), domain = COALESCE(domain, ?), phone = COALESCE(phone, ?), address = COALESCE(address, ?),
              city = COALESCE(city, ?), state = COALESCE(state, ?), lat = COALESCE(lat, ?), lng = COALESCE(lng, ?), instagram = COALESCE(instagram, ?),
-             facebook = COALESCE(facebook, ?), tiktok = COALESCE(tiktok, ?), notes = COALESCE(notes, ?), source_url = COALESCE(source_url, ?), updated_at = ? WHERE id = ?`,
+             facebook = COALESCE(facebook, ?), tiktok = COALESCE(tiktok, ?), linkedin = COALESCE(linkedin, ?), notes = COALESCE(notes, ?),
+             source_url = COALESCE(source_url, ?), updated_at = ? WHERE id = ?`,
           other.website, other.domain, other.phone, other.address, other.city, other.state, other.lat, other.lng, other.instagram, other.facebook, other.tiktok,
-          other.notes, other.source_url, now, id,
+          other.linkedin, other.notes, other.source_url, now, id,
         ),
         activity({ companyId: id, userId: user.id, kind: "edit", subject: `Merged in duplicate: ${other.name}` }),
       ]);
@@ -89,8 +104,9 @@ if (Astro.request.method === "POST") {
 const mq = str(Astro.url.searchParams.get("mq"), 100) ?? "";
 const [opps, contacts, events, mergeMatches] = await Promise.all([
   listOpps("o.company_id = ?", [id], "o.stage IN ('done', 'lost'), e.start_date IS NULL, e.start_date ASC", 100),
-  all<{ id: string; name: string | null; role: string | null; email: string | null; phone: string | null; opted_out: number }>(
-    "SELECT id, name, role, email, phone, opted_out FROM contacts WHERE company_id = ? ORDER BY opted_out, name", id,
+  all<{ id: string; name: string | null; role: string | null; email: string | null; phone: string | null; linkedin: string | null; authority: string; opted_out: number }>(
+    `SELECT id, name, role, email, phone, linkedin, authority, opted_out FROM contacts WHERE company_id = ?
+     ORDER BY opted_out, CASE authority WHEN 'approver' THEN 0 WHEN 'influencer' THEN 1 WHEN 'general' THEN 2 ELSE 3 END, name`, id,
   ),
   all<{ id: string; name: string; start_date: string | null; end_date: string | null; city: string | null; state: string | null }>(
     "SELECT id, name, start_date, end_date, city, state FROM events WHERE company_id = ? ORDER BY start_date IS NULL, start_date DESC LIMIT 50", id,
@@ -116,7 +132,8 @@ const otherEvents = events.filter((e) => !leadEvents.has(e.id));
   {error && <p class="flash bad">{error}</p>}
 
   {company.phone && <div class="row" style="margin-bottom:10px"><a class="btn small" href={telHref(company.phone)}>Call {company.phone}</a></div>}
-  <SocialLinks website={company.website} instagram={company.instagram} facebook={company.facebook} tiktok={company.tiktok} editHref="#edit" />
+  <SocialLinks website={company.website} instagram={company.instagram} facebook={company.facebook} tiktok={company.tiktok} linkedin={company.linkedin} editHref="#edit" />
+  <LinkedInLookup companyId={company.id} companyName={company.name} segment={company.segment} state={company.state} city={company.city} companyLinkedin={company.linkedin} />
 
   <section class="section">
     <h2>Leads <span class="count">{opps.length}</span></h2>
@@ -133,7 +150,8 @@ const otherEvents = events.filter((e) => !leadEvents.has(e.id));
         <details class="fold">
           <summary>
             <span>
-              {c.name ?? c.email ?? c.phone}
+              {c.name ?? c.email ?? c.phone ?? c.linkedin}
+              {c.authority !== "unknown" && <span class:list={["chip", { ok: c.authority === "approver", go: c.authority === "influencer" }]} style="margin-left:6px">{AUTHORITIES.find((a) => a.id === c.authority)?.short}</span>}
               {c.opted_out ? <span class="chip hot" style="margin-left:6px">Do not email</span> : null}
               <br />
               <span class="muted" style="font-weight:400;font-size:14px">{[c.role, c.email, c.phone].filter(Boolean).join(" · ")}</span>
@@ -145,6 +163,7 @@ const otherEvents = events.filter((e) => !leadEvents.has(e.id));
             <div class="row">
               {c.phone && <a class="btn small" href={telHref(c.phone)}>Call</a>}
               {c.email && !c.opted_out && <a class="btn small" href={`mailto:${c.email}`}>Email</a>}
+              {c.linkedin && <a class="btn small" href={c.linkedin} target="_blank" rel="noopener noreferrer">LinkedIn</a>}
             </div>
             <div class="grid2 stack-phone">
               <label class="field"><span>Name</span><input type="text" name="name" value={c.name} /></label>
@@ -153,6 +172,12 @@ const otherEvents = events.filter((e) => !leadEvents.has(e.id));
             <div class="grid2 stack-phone">
               <label class="field"><span>Email</span><input type="email" name="email" value={c.email} autocapitalize="none" /></label>
               <label class="field"><span>Phone</span><input type="tel" name="phone" value={c.phone} /></label>
+            </div>
+            <div class="grid2 stack-phone">
+              <label class="field"><span>LinkedIn profile</span><input type="text" name="linkedin" value={c.linkedin} inputmode="url" autocapitalize="none" placeholder="linkedin.com/in/…" /></label>
+              <label class="field"><span>Approves vendors?</span>
+                <select name="authority">{AUTHORITIES.map((a) => <option value={a.id} selected={c.authority === a.id}>{a.label}</option>)}</select>
+              </label>
             </div>
             <label class="row"><input type="checkbox" name="opted_out" value="1" checked={Boolean(c.opted_out)} /> Asked not to be emailed</label>
             <div class="row">
@@ -174,6 +199,12 @@ const otherEvents = events.filter((e) => !leadEvents.has(e.id));
         <div class="grid2 stack-phone">
           <label class="field"><span>Email</span><input type="email" name="email" autocapitalize="none" /></label>
           <label class="field"><span>Phone</span><input type="tel" name="phone" /></label>
+        </div>
+        <div class="grid2 stack-phone">
+          <label class="field"><span>LinkedIn profile</span><input type="text" name="linkedin" inputmode="url" autocapitalize="none" placeholder="linkedin.com/in/…" /></label>
+          <label class="field"><span>Approves vendors?</span>
+            <select name="authority"><option value="auto">Work it out from the role</option>{AUTHORITIES.map((a) => <option value={a.id}>{a.label}</option>)}</select>
+          </label>
         </div>
         <button class="btn primary" type="submit">Add person</button>
       </form>
@@ -223,7 +254,10 @@ const otherEvents = events.filter((e) => !leadEvents.has(e.id));
           <label class="field"><span>Instagram link</span><input type="text" name="instagram" value={company.instagram} autocapitalize="none" /></label>
           <label class="field"><span>Facebook link</span><input type="text" name="facebook" value={company.facebook} autocapitalize="none" /></label>
         </div>
-        <label class="field"><span>TikTok link</span><input type="text" name="tiktok" value={company.tiktok} autocapitalize="none" /></label>
+        <div class="grid2 stack-phone">
+          <label class="field"><span>TikTok link</span><input type="text" name="tiktok" value={company.tiktok} autocapitalize="none" /></label>
+          <label class="field"><span>LinkedIn company page</span><input type="text" name="linkedin" value={company.linkedin} autocapitalize="none" placeholder="linkedin.com/company/…" /></label>
+        </div>
         <label class="field"><span>Notes</span><textarea name="notes">{company.notes}</textarea></label>
         <label class="field">
           <span>Have these details been checked?</span>

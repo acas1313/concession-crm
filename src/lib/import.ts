@@ -5,7 +5,8 @@
  * Rules:
  *  - Duplicates are matched, not re-created: a company by its own website
  *    domain, then its source id, then its name + state; a contact by email,
- *    then name within the company; an event by its source id, then name + date.
+ *    then LinkedIn profile, then name within the company; an event by its
+ *    source id, then name + date.
  *  - A match only fills blanks. It never overwrites what is already there.
  *  - Unknown stays unknown: a missing or unreadable value is stored as NULL.
  *  - Nothing is dropped silently: every record that can't be used is reported
@@ -16,6 +17,7 @@
  */
 import { SEGMENT_IDS, VERIFICATION_IDS } from "./constants";
 import { all, batch, stmt } from "./db";
+import { authorityOf, companyPageUrl, profileUrl } from "./linkedin";
 import { milesBetween, territoryFor } from "./geo";
 import { getSettings } from "./settings";
 import { isoDate, nameKey, newId, normalizeDomain, normalizeEmail, normalizeState, normalizeUrl, nowIso, num, str, text, today } from "./util";
@@ -78,7 +80,9 @@ export async function importRecords(sourceRaw: string, records: unknown[], optio
     all<{ id: string; name_key: string; domain: string | null; state: string | null; source: string | null; source_id: string | null; lat: number | null; lng: number | null; segment: string }>(
       "SELECT id, name_key, domain, state, source, source_id, lat, lng, segment FROM companies",
     ),
-    all<{ id: string; company_id: string | null; name: string | null; email: string | null }>("SELECT id, company_id, name, email FROM contacts"),
+    all<{ id: string; company_id: string | null; name: string | null; email: string | null; linkedin: string | null }>(
+      "SELECT id, company_id, name, email, linkedin FROM contacts",
+    ),
     all<{ id: string; name_key: string; start_date: string | null; source: string | null; source_id: string | null }>(
       "SELECT id, name_key, start_date, source, source_id FROM events",
     ),
@@ -97,8 +101,10 @@ export async function importRecords(sourceRaw: string, records: unknown[], optio
   }
   const contactByEmail = new Map<string, string>();
   const contactByName = new Map<string, string>();
+  const contactByLinkedin = new Map<string, string>();
   for (const c of contacts) {
     if (c.email) contactByEmail.set(c.email, c.id);
+    if (c.linkedin) contactByLinkedin.set(c.linkedin, c.id);
     if (c.company_id && c.name) contactByName.set(`${c.company_id}|${nameKey(c.name)}`, c.id);
   }
   const eventBySource = new Map<string, string>();
@@ -151,7 +157,7 @@ export async function importRecords(sourceRaw: string, records: unknown[], optio
       const companySourceId = str(company.source_id, 200) ?? (event ? null : recordSourceId);
       const nameMatch = key ? companyByName.get(`${key}|${state ?? ""}`) : undefined;
       companyId = (domain ? companyByDomain.get(domain) : undefined) ?? (companySourceId ? companyBySource.get(`${source}|${companySourceId}`) : undefined) ?? nameMatch ?? null;
-      const fields = [website, str(company.phone, 40), str(company.address, 300), str(company.city, 120), state, lat, lng, normalizeUrl(company.instagram), normalizeUrl(company.facebook)] as const;
+      const fields = [website, str(company.phone, 40), str(company.address, 300), str(company.city, 120), state, lat, lng, normalizeUrl(company.instagram), normalizeUrl(company.facebook), companyPageUrl(company.linkedin)] as const;
       if (companyId) {
         const known = companyInfo.get(companyId);
         // A domain is only filled in if no other company already has it.
@@ -160,10 +166,10 @@ export async function importRecords(sourceRaw: string, records: unknown[], optio
           stmt(
             `UPDATE companies SET website = COALESCE(website, ?), domain = COALESCE(domain, ?), phone = COALESCE(phone, ?),
                address = COALESCE(address, ?), city = COALESCE(city, ?), state = COALESCE(state, ?), lat = COALESCE(lat, ?),
-               lng = COALESCE(lng, ?), instagram = COALESCE(instagram, ?), facebook = COALESCE(facebook, ?),
+               lng = COALESCE(lng, ?), instagram = COALESCE(instagram, ?), facebook = COALESCE(facebook, ?), linkedin = COALESCE(linkedin, ?),
                segment = CASE WHEN segment = 'other' AND ? IS NOT NULL THEN ? ELSE segment END,
                source_url = COALESCE(source_url, ?), updated_at = ? WHERE id = ?`,
-            website, fillDomain, fields[1], fields[2], fields[3], state, lat, lng, fields[7], fields[8], segment, segment, sourceUrl, now, companyId,
+            website, fillDomain, fields[1], fields[2], fields[3], state, lat, lng, fields[7], fields[8], fields[9], segment, segment, sourceUrl, now, companyId,
           ),
         );
         if (fillDomain) companyByDomain.set(fillDomain, companyId);
@@ -176,10 +182,10 @@ export async function importRecords(sourceRaw: string, records: unknown[], optio
         companyId = newId();
         pending.push(
           stmt(
-            `INSERT INTO companies (id, name, name_key, website, domain, segment, phone, address, city, state, lat, lng, instagram, facebook,
+            `INSERT INTO companies (id, name, name_key, website, domain, segment, phone, address, city, state, lat, lng, instagram, facebook, linkedin,
                source, source_id, source_url, retrieved_at, verification, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-            companyId, companyName, key, website, domain, segment ?? "other", fields[1], fields[2], fields[3], state, lat, lng, fields[7], fields[8],
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            companyId, companyName, key, website, domain, segment ?? "other", fields[1], fields[2], fields[3], state, lat, lng, fields[7], fields[8], fields[9],
             source, companySourceId, sourceUrl, retrievedAt, verification, now, now,
           ),
         );
@@ -198,30 +204,41 @@ export async function importRecords(sourceRaw: string, records: unknown[], optio
       const name = str(c.name, 160);
       const email = normalizeEmail(c.email);
       const phone = str(c.phone, 40);
-      if (!name && !email && !phone) continue;
+      const linkedin = profileUrl(c.linkedin);
+      if (!name && !email && !phone && !linkedin) continue;
+      const role = str(c.role, 120);
+      // Approver / influencer / general from the record, else from the job title by fixed rules.
+      const authority = authorityOf(c.authority, role, name, email);
       const nameMatchKey = companyId && name ? `${companyId}|${nameKey(name)}` : null;
-      const existing = (email ? contactByEmail.get(email) : undefined) ?? (nameMatchKey ? contactByName.get(nameMatchKey) : undefined);
+      const existing =
+        (email ? contactByEmail.get(email) : undefined) ??
+        (linkedin ? contactByLinkedin.get(linkedin) : undefined) ??
+        (nameMatchKey ? contactByName.get(nameMatchKey) : undefined);
       if (existing) {
-        // An email is only filled in if no other contact already has it.
+        // An email or LinkedIn profile is only filled in if no other contact already has it.
         const fillEmail = email && !contactByEmail.has(email) ? email : null;
+        const fillLinkedin = linkedin && !contactByLinkedin.has(linkedin) ? linkedin : null;
         pending.push(
           stmt(
             `UPDATE contacts SET name = COALESCE(name, ?), role = COALESCE(role, ?), email = COALESCE(email, ?), phone = COALESCE(phone, ?),
+               linkedin = COALESCE(linkedin, ?), authority = CASE WHEN authority = 'unknown' THEN ? ELSE authority END,
                company_id = COALESCE(company_id, ?), source_url = COALESCE(source_url, ?), updated_at = ? WHERE id = ?`,
-            name, str(c.role, 120), fillEmail, phone, companyId, sourceUrl, now, existing,
+            name, role, fillEmail, phone, fillLinkedin, authority, companyId, sourceUrl, now, existing,
           ),
         );
         if (fillEmail) contactByEmail.set(fillEmail, existing);
+        if (fillLinkedin) contactByLinkedin.set(fillLinkedin, existing);
       } else {
         const id = newId();
         pending.push(
           stmt(
-            `INSERT INTO contacts (id, company_id, name, role, email, phone, source_url, retrieved_at, verification, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-            id, companyId, name, str(c.role, 120), email, phone, sourceUrl, retrievedAt, verification, now, now,
+            `INSERT INTO contacts (id, company_id, name, role, email, phone, linkedin, authority, source_url, retrieved_at, verification, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            id, companyId, name, role, email, phone, linkedin, authority, sourceUrl, retrievedAt, verification, now, now,
           ),
         );
         if (email) contactByEmail.set(email, id);
+        if (linkedin) contactByLinkedin.set(linkedin, id);
         if (nameMatchKey) contactByName.set(nameMatchKey, id);
       }
     }

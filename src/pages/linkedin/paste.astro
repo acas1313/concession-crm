@@ -1,0 +1,253 @@
+---
+/**
+ * LinkedIn Quick-Paste: an owner pastes a profile's or post's text and link. The CRM reads it (fixed
+ * patterns, then the AI when it's set up, every AI value checked against the text), works out whether
+ * the person approves vendors from their title, and fills a form. Nothing is saved until the owner
+ * checks the fields and taps "Add to pipeline", which goes through importRecords like every other lead.
+ */
+import App from "../../layouts/App.astro";
+import { aiConfigured, aiReadLinkedIn, aiUsage } from "../../lib/ai";
+import { AUTHORITIES, AUTHORITY_IDS, SEGMENTS } from "../../lib/constants";
+import { batch, first, stmt } from "../../lib/db";
+import { importRecords } from "../../lib/import";
+import { authorityFor, classifyLiUrl, getLiFoundPost, liSourceId, readLinkedIn, type LiFacts } from "../../lib/linkedin";
+import { activity } from "../../lib/opps";
+import { normalizeUrl, nowIso, text, today } from "../../lib/util";
+
+const user = Astro.locals.user;
+let step: "paste" | "review" = "paste";
+let error = "";
+let aiNote = "";
+let v: Record<string, string> = {};
+
+// From a lead's "Paste their profile" link: the company is already known.
+const companyParam = Astro.url.searchParams.get("company");
+const foundParam = Astro.url.searchParams.get("found");
+if (Astro.request.method === "GET") {
+  if (companyParam) {
+    const c = await first<{ id: string; name: string; segment: string; website: string | null; linkedin: string | null; city: string | null; state: string | null }>(
+      "SELECT id, name, segment, website, linkedin, city, state FROM companies WHERE id = ?", companyParam,
+    );
+    if (c) v = { company_id: c.id, company_hint: c.name };
+  }
+  if (foundParam) {
+    const f = await getLiFoundPost(foundParam);
+    if (f) v = { ...v, found_id: f.id, post_url: f.url, post_text: [f.author, f.title, f.snippet].filter(Boolean).join("\n\n") };
+  }
+}
+
+const get = (form: FormData, name: string) => (typeof form.get(name) === "string" ? (form.get(name) as string).trim() : "");
+
+if (Astro.request.method === "POST") {
+  const form = await Astro.request.formData();
+  const action = get(form, "_action");
+  const pasted = text(form.get("post_text"), 12_000) ?? "";
+  const url = get(form, "post_url");
+  v = Object.fromEntries([...form.keys()].map((k) => [k, get(form, k)]));
+  const where = classifyLiUrl(url);
+
+  if (action === "read") {
+    if (pasted.length < 15) error = "Paste the profile's or post's text first (select it on LinkedIn and copy).";
+    else if (url && where.kind === "other") error = "That link isn't a LinkedIn profile, company page or post. Leave it empty if you don't have one.";
+    else {
+      // Fixed patterns first, then the AI fills what they missed. Every AI value is checked against the text.
+      const facts: LiFacts = readLinkedIn(pasted);
+      const ai = await aiReadLinkedIn(pasted);
+      if (ai.ok) {
+        for (const [k, val] of Object.entries(ai.facts)) if ((facts as Record<string, unknown>)[k] === undefined) (facts as Record<string, unknown>)[k] = val;
+        aiNote = "Read by AI and checked against what you pasted. Anything it doesn't say is left empty.";
+      } else aiNote = ai.reason;
+      const known = v.company_id
+        ? await first<{ name: string; segment: string; website: string | null; linkedin: string | null; city: string | null; state: string | null }>(
+            "SELECT name, segment, website, linkedin, city, state FROM companies WHERE id = ?", v.company_id,
+          )
+        : null;
+      const notes = [
+        facts.summary,
+        facts.date_text && !facts.start_date ? `Date as written (no year given): ${facts.date_text}` : null,
+        `From a LinkedIn ${where.kind === "post" ? "post" : where.kind === "company" ? "company page" : "profile"}, pasted ${today()}.`,
+      ].filter(Boolean);
+      v = {
+        ...v,
+        person_name: facts.person_name ?? "",
+        job_title: facts.job_title ?? "",
+        person_linkedin: where.kind === "profile" ? where.url! : "",
+        authority: "auto",
+        email: facts.email ?? "",
+        phone: facts.phone ?? "",
+        company: facts.company_name ?? known?.name ?? "",
+        segment: facts.segment ?? known?.segment ?? "other",
+        company_website: facts.company_website ?? known?.website ?? "",
+        company_linkedin: (where.kind === "company" ? where.url : facts.company_linkedin) ?? known?.linkedin ?? "",
+        city: facts.city ?? known?.city ?? "",
+        state: facts.state ?? known?.state ?? "",
+        event: facts.event_name ?? "",
+        start_date: facts.start_date ?? "",
+        end_date: facts.end_date ?? "",
+        recurrence: facts.recurrence ?? "",
+        attendance: facts.attendance ? String(facts.attendance) : "",
+        application_url: facts.application_url ?? "",
+        notes: notes.join("\n"),
+      };
+      step = "review";
+    }
+  } else if (action === "save") {
+    step = "review";
+    if (!v.company && !v.event) error = "Fill in the company (or the event's name). A person on their own can't be a lead.";
+    else if (v.person_linkedin && classifyLiUrl(v.person_linkedin).kind !== "profile") error = "The person's LinkedIn link should look like linkedin.com/in/…";
+    else if (v.company_linkedin && classifyLiUrl(v.company_linkedin).kind !== "company") error = "The company's LinkedIn link should look like linkedin.com/company/…";
+    else {
+      const hasEvent = Boolean(v.event);
+      const authority = AUTHORITY_IDS.includes(v.authority ?? "") ? v.authority : authorityFor(v.job_title, { name: v.person_name, email: v.email });
+      const record = {
+        // A post is filed under its own id so pasting it twice lands on the same lead. A profile is matched by its link instead.
+        source_id: where.kind === "post" ? (liSourceId(url) ?? undefined) : undefined,
+        source_url: normalizeUrl(url) ?? undefined,
+        company: v.company
+          ? { name: v.company, segment: v.segment, website: v.company_website, linkedin: v.company_linkedin, city: v.city, state: v.state }
+          : undefined,
+        contacts: [{ name: v.person_name, role: v.job_title, authority, linkedin: v.person_linkedin, email: v.email, phone: v.phone }],
+        event: hasEvent
+          ? { name: v.event, start_date: v.start_date, end_date: v.end_date, recurrence: v.recurrence, attendance: v.attendance, city: v.city, state: v.state }
+          : undefined,
+        opportunity: { title: v.event || undefined, segment: v.segment, application_url: v.application_url, notes: v.notes },
+      };
+      // An owner read the profile or post and checked every field: verified, and theirs.
+      const result = await importRecords("linkedin-manual", [record], { userId: user.id, verification: "verified", handTyped: true });
+      const id = result.opportunityIds[0];
+      if (id) {
+        const statements = [
+          // What was pasted stays on the lead's timeline as evidence, even when it matched an existing lead.
+          activity({ opportunityId: id, userId: user.id, kind: "note", subject: `LinkedIn ${where.kind === "post" ? "post" : "profile"}${v.person_name ? `: ${v.person_name}` : ""}`, body: [pasted, url].filter(Boolean).join("\n\n") }),
+        ];
+        if (v.found_id) statements.push(stmt("UPDATE li_found_posts SET status = 'added', opportunity_id = ?, updated_at = ? WHERE id = ?", id, nowIso(), v.found_id));
+        await batch(statements);
+        return Astro.redirect(`/o/${id}`, 303);
+      }
+      error = result.errors[0]?.error ?? "That couldn't be saved.";
+    }
+  }
+}
+
+const usage = aiConfigured() ? await aiUsage("li_paste") : null;
+const segment = v.segment ?? "other";
+const autoAuthority = authorityFor(v.job_title, { name: v.person_name, email: v.email });
+---
+
+<App title="Paste a LinkedIn profile or post" nav="linkedin">
+  <a class="back" href="/linkedin">‹ LinkedIn</a>
+  <header class="head">
+    <div class="titles">
+      <h1>Paste a LinkedIn profile or post</h1>
+      <p class="sub">{step === "paste" ? "Copy the profile's or post's text and its link from LinkedIn, paste them here." : "Check every field against what you pasted. Empty means it didn't say."}</p>
+    </div>
+  </header>
+
+  {error && <p class="flash bad">{error}</p>}
+
+  {
+    step === "paste" ? (
+      <form method="post" class="form">
+        <input type="hidden" name="_action" value="read" />
+        <input type="hidden" name="found_id" value={v.found_id ?? ""} />
+        <input type="hidden" name="company_id" value={v.company_id ?? ""} />
+        {v.company_hint && <p class="hint">For <b>{v.company_hint}</b>. Paste someone who works there.</p>}
+        {v.found_id && <p class="hint">This is only what Google showed. Open the post and paste its full text over it for a better read.</p>}
+        <div class="card form">
+          <label class="field">
+            <span>The profile's or post's text</span>
+            <textarea name="post_text" rows="10" required placeholder={"Alex Rivera\nFood Vendor Coordinator at East Coast Sound Productions\nMiami, Florida, United States\n…"}>{v.post_text}</textarea>
+          </label>
+          <label class="field">
+            <span>Link <span class="aside">optional: the profile, company page or post address</span></span>
+            <input type="text" name="post_url" value={v.post_url} inputmode="url" autocapitalize="none" placeholder="linkedin.com/in/… or linkedin.com/posts/…" />
+          </label>
+        </div>
+        <button class="btn primary block" type="submit">Read it</button>
+        <p class="hint">
+          {usage ? `AI reading is on (${usage.used} of ${usage.cap} reads used this month).` : "AI reading is off; fields are filled by pattern matching. See docs/LINKEDIN.md to turn it on."}
+          {" "}Nothing is saved until you tap Add to pipeline.
+        </p>
+      </form>
+    ) : (
+      <form method="post" class="form">
+        <input type="hidden" name="_action" value="save" />
+        <input type="hidden" name="post_text" value={v.post_text} />
+        <input type="hidden" name="post_url" value={v.post_url} />
+        <input type="hidden" name="found_id" value={v.found_id ?? ""} />
+        <input type="hidden" name="company_id" value={v.company_id ?? ""} />
+        {aiNote && <p class="hint">{aiNote}</p>}
+
+        <details class="fold">
+          <summary>What you pasted</summary>
+          <p class="inner pre">{v.post_text}</p>
+        </details>
+
+        <div class="card form">
+          <p class="label">The person</p>
+          <div class="grid2 stack-phone">
+            <label class="field"><span>Full name</span><input type="text" name="person_name" value={v.person_name} autocapitalize="words" /></label>
+            <label class="field"><span>Job title</span><input type="text" name="job_title" value={v.job_title} /></label>
+          </div>
+          <div class="grid2 stack-phone">
+            <label class="field"><span>LinkedIn profile</span><input type="text" name="person_linkedin" value={v.person_linkedin} inputmode="url" autocapitalize="none" placeholder="linkedin.com/in/…" /></label>
+            <label class="field"><span>Approves vendors?</span>
+              <select name="authority">
+                <option value="auto" selected={!v.authority || v.authority === "auto"}>From the title: {AUTHORITIES.find((a) => a.id === autoAuthority)?.label}</option>
+                {AUTHORITIES.map((a) => <option value={a.id} selected={v.authority === a.id}>{a.label}</option>)}
+              </select>
+            </label>
+          </div>
+          <div class="grid2 stack-phone">
+            <label class="field"><span>Business email <span class="aside">only if listed publicly</span></span><input type="email" name="email" value={v.email} autocapitalize="none" /></label>
+            <label class="field"><span>Phone</span><input type="tel" name="phone" value={v.phone} /></label>
+          </div>
+        </div>
+
+        <div class="card form">
+          <p class="label">The company</p>
+          <div class="grid2 stack-phone">
+            <label class="field"><span>Company</span><input type="text" name="company" value={v.company} autocapitalize="words" /></label>
+            <label class="field"><span>Type</span>
+              <select name="segment">{SEGMENTS.map((s) => <option value={s.id} selected={segment === s.id}>{s.label}</option>)}</select>
+            </label>
+          </div>
+          <div class="grid2 stack-phone">
+            <label class="field"><span>Website</span><input type="text" name="company_website" value={v.company_website} inputmode="url" autocapitalize="none" /></label>
+            <label class="field"><span>LinkedIn company page</span><input type="text" name="company_linkedin" value={v.company_linkedin} inputmode="url" autocapitalize="none" placeholder="linkedin.com/company/…" /></label>
+          </div>
+          <div class="grid2">
+            <label class="field"><span>City</span><input type="text" name="city" value={v.city} autocapitalize="words" /></label>
+            <label class="field"><span>State</span><input type="text" name="state" value={v.state} maxlength="2" autocapitalize="characters" /></label>
+          </div>
+        </div>
+
+        <div class="card form">
+          <p class="label">An upcoming event <span class="aside">optional</span></p>
+          <label class="field"><span>Event name</span><input type="text" name="event" value={v.event} autocapitalize="words" /></label>
+          <div class="grid2">
+            <label class="field"><span>Starts</span><input type="date" name="start_date" value={v.start_date} /></label>
+            <label class="field"><span>Ends</span><input type="date" name="end_date" value={v.end_date} /></label>
+          </div>
+          <div class="grid2 stack-phone">
+            <label class="field"><span>How often</span><input type="text" name="recurrence" value={v.recurrence} placeholder="annual, monthly…" /></label>
+            <label class="field"><span>Expected crowd</span><input type="text" name="attendance" value={v.attendance} inputmode="numeric" /></label>
+          </div>
+          <label class="field"><span>Vendor application link</span><input type="text" name="application_url" value={v.application_url} inputmode="url" autocapitalize="none" /></label>
+          <label class="field"><span>Notes</span><textarea name="notes" rows="3">{v.notes}</textarea></label>
+        </div>
+
+        <button class="btn primary block" type="submit">Add to pipeline</button>
+        <p class="hint">If this company or person is already in the CRM, only empty fields are filled, and what you pasted is added to the lead's timeline.</p>
+      </form>
+    )
+  }
+</App>
+
+<style>
+  .hint { color: var(--muted); font-size: 14px; margin-top: 10px; }
+  .pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 14px; }
+  .label { margin: 0; font-weight: 700; }
+  .card.form + .card.form { margin-top: 12px; }
+  .card input, .card select { min-width: 0; }
+</style>
