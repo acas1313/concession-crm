@@ -24,6 +24,13 @@ export const priorityLabel = (id: string | null | undefined) => PRIORITIES.find(
 export const CROSS_MARKET_TITLES: readonly string[] = TITLES.cross_market_titles;
 export const VENDOR_TITLES: readonly string[] = TITLES.vendor_titles;
 export const LI_GEOS = TITLES.geos;
+export type LiGeo = { id: string; label: string; search: string };
+
+/** Local (around the home base, e.g. "New Brunswick, NJ" -> "New Brunswick") first, then the target areas. */
+export function geosWithLocal(homeLabel: string | null | undefined): LiGeo[] {
+  const city = (homeLabel ?? "").split(",")[0]!.trim();
+  return city ? [{ id: "Local", label: `Local (${city})`, search: city }, ...LI_GEOS] : [...LI_GEOS];
+}
 
 /** Every title to look for on a lead of this segment, best market first. Segments the plan doesn't cover use the cross-market titles. */
 export function titlesForSegment(segment: string | null | undefined): string[] {

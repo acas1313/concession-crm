@@ -35,12 +35,12 @@ application, fees, power and water rules, and expected crowd size or venue capac
 ## Decision-makers on LinkedIn
 
 **Settings → Refine leads → Find decision-makers** starts the same job with `scope=linkedin`. For each
-lead whose company hasn't been checked yet (leads with no named person first), it searches Google's
-public index for the company's LinkedIn page and for people there with the titles that fit the
-lead's kind (`src/lib/linkedin-titles.json`), then looks for each person's email on the company's
-own site and one Google search. Emails are only ever ones printed on a public page: never built
-from a name pattern. A Hunter.io key (`HUNTER_API_KEY`, optional, capped by `HUNTER_MONTHLY_CAP`)
-adds addresses Hunter saw on public pages. The company is marked checked (`linkedin_checked_at`) so
+lead whose company hasn't been checked yet (leads with no named person first), it searches public
+search engines (Brave, or Google's JSON API, with SerpApi as a fallback) for the company's LinkedIn
+page and for people there with the titles that fit the lead's kind (`src/lib/linkedin-titles.json`),
+then looks for emails on the company's own site (contact, team, staff, events, catering, vendors,
+press pages) and in public search results (press releases, permits, directories). Emails are only
+ever ones printed on a public page: never built from a name pattern. No paid data services. The company is marked checked (`linkedin_checked_at`) so
 the next run moves on; the lead's own "refined" date is left alone. It never signs in to LinkedIn.
 See `docs/LINKEDIN.md`.
 

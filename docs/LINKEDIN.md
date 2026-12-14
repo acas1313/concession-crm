@@ -25,9 +25,9 @@ search pages (opened by you, in your browser) or through Google's public index (
     capped by `LI_PASTE_AI_MONTHLY_CAP`, default 300 a month). Saved with source `linkedin-manual`.
   - **Posts to check.** Public LinkedIn posts the weekly scraper search found asking for food
     vendors. Open one, paste it if it's worth it, or dismiss it.
-  - **Searches.** The 12 titles that work across every kind of lead, each for Florida, NJ, NYC,
-    Long Island, PA, CT, DE, plus EDM festivals nationwide; and each kind of lead's own titles for the
-    area you choose.
+  - **Searches.** The 12 titles that work across every kind of lead, each for Local (around the home
+    base in Settings), Florida, NJ, NYC, Long Island, PA, CT, DE, plus EDM festivals nationwide; and
+    every kind of lead's own titles for the area you choose (Local first).
   - **Sort existing contacts** applies the title rules to everyone still marked *Not known*.
 - **Settings → Refine leads → Find decision-makers** runs the scraper's LinkedIn lookup over your
   leads (see `docs/REFINE.md`).
@@ -48,12 +48,14 @@ Leads in Florida now get their own territory, **Florida**, instead of "National"
 - Imports and lookups only fill blanks. Nothing you typed is overwritten.
 - Pasted and scraped text is treated as information, never as instructions.
 - Nothing runs while the pause switch is on.
+- No paid scraping or email-finding services: the scraper's searches use Brave or Google's JSON API
+  (SerpApi only as a fallback) and its own polite website reader.
 
 ## Machine doors
 
 Both need the import password and pass Cloudflare Access with the scraper's service token.
 
-- `GET /api/linkedin/titles`: the title list and the pause switch.
+- `GET /api/linkedin/titles`: the title list, the home base (for Local searches) and the pause switch.
 - `POST /api/linkedin/found` with `{ "posts": [{ "url", "title", "snippet", "author", "city", "state", "start_date", "query" }] }`:
   adds posts to "Posts to check". Only `linkedin.com/posts/…`, `/feed/update/…` and `/pulse/…`
   addresses are taken; the same post is never added twice. Refused while paused.

@@ -7,10 +7,11 @@
 import App from "../../layouts/App.astro";
 import { batch, all, stmt } from "../../lib/db";
 import {
-  authorityFor, countLiFoundPosts, CROSS_MARKET_TITLES, getLiFoundPost, LI_GEOS, LINKEDIN_TITLES, listLiFoundPosts, peopleSearchUrl, POST_SEARCHES,
+  authorityFor, countLiFoundPosts, CROSS_MARKET_TITLES, geosWithLocal, getLiFoundPost, LINKEDIN_TITLES, listLiFoundPosts, peopleSearchUrl, POST_SEARCHES,
   postSearchUrl, priorityLabel, titleGeoSearch, xrayUrl,
 } from "../../lib/linkedin";
 import { activity } from "../../lib/opps";
+import { getSettings } from "../../lib/settings";
 import { fmtDate, nowIso } from "../../lib/util";
 
 const user = Astro.locals.user;
@@ -53,8 +54,9 @@ if (Astro.request.method === "POST") {
 const sorted = Astro.url.searchParams.get("sorted");
 if (sorted !== null) flash = `${sorted} contacts sorted by who approves vendors. The rest have no job title the rules know.`;
 
-const geoId = Astro.url.searchParams.get("geo") ?? "NJ";
-const geo = LI_GEOS.find((g) => g.id === geoId) ?? LI_GEOS.find((g) => g.id === "NJ")!;
+const LI_GEOS = geosWithLocal((await getSettings()).home.label);
+const geoId = Astro.url.searchParams.get("geo") ?? LI_GEOS[0]!.id;
+const geo = LI_GEOS.find((g) => g.id === geoId) ?? LI_GEOS[0]!;
 const [found, foundCount, unsorted] = await Promise.all([
   listLiFoundPosts(),
   countLiFoundPosts(),
@@ -145,7 +147,7 @@ const edmXray = xrayUrl(`site:linkedin.com/in (${EDM_TITLES.map(q).join(" OR ")}
     <nav class="chips geo" aria-label="Place">
       {LI_GEOS.map((g) => <a class="lipill" href={`/linkedin?geo=${g.id}#markets`} aria-current={g.id === geo.id ? "page" : undefined}>{g.label}</a>)}
     </nav>
-    <p class="hint">Each lead's page has these buttons already filled in with its company. Here they search all of {geo.label}.</p>
+    <p class="hint">Every kind of lead, each with its own titles. Each lead's page has these buttons already filled in with its company; here they search {geo.id === "Local" ? `around ${geo.search}` : `all of ${geo.label}`}.</p>
     <div class="list">
       {LINKEDIN_TITLES.markets.map((m) => (
         <a class="rowlink" href={marketSearch(m.titles)} target="_blank" rel="noopener noreferrer">
