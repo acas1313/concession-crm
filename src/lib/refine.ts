@@ -16,6 +16,7 @@ import { authorityOf, companyPageUrl, profileUrl } from "./linkedin";
 import { activity, scoreStatement } from "./opps";
 import { parseRatings, type Ratings } from "./scoring";
 import { getSettings } from "./settings";
+import { tiktokProfileUrl } from "./tiktok";
 import { nameKey, newId, normalizeDomain, normalizeEmail, normalizeState, normalizeUrl, nowIso, num, str, text } from "./util";
 
 export const REFINE_BATCH = 25;
@@ -34,7 +35,7 @@ export interface QueueLead {
   n_named: number;
   company: {
     id: string | null; name: string | null; website: string | null; phone: string | null; address: string | null; city: string | null; state: string | null;
-    segment: string | null; lat: number | null; lng: number | null; linkedin: string | null; linkedin_checked_at: string | null;
+    segment: string | null; lat: number | null; lng: number | null; linkedin: string | null; linkedin_checked_at: string | null; tiktok: string | null;
   };
   event: { id: string | null; name: string | null; start_date: string | null; end_date: string | null; venue: string | null; city: string | null; state: string | null; website: string | null; source_url: string | null; attendance: number | null; recurrence: string | null } | null;
   contact_emails: string[];
@@ -59,7 +60,7 @@ export async function refineQueue(scope: RefineScope, limit = 500): Promise<Queu
             (SELECT COUNT(*) FROM contacts k WHERE k.company_id = o.company_id) AS n_contacts,
             (SELECT COUNT(*) FROM contacts k WHERE k.company_id = o.company_id AND k.name IS NOT NULL AND k.email IS NOT NULL) AS n_named,
             (SELECT COUNT(*) FROM contacts k WHERE k.company_id = o.company_id AND k.name IS NOT NULL) AS n_named_any,
-            c.linkedin AS c_linkedin, c.linkedin_checked_at AS c_linkedin_checked_at,
+            c.linkedin AS c_linkedin, c.tiktok AS c_tiktok, c.linkedin_checked_at AS c_linkedin_checked_at,
             (SELECT json_group_array(json_object('name', k.name, 'role', k.role, 'email', k.email, 'linkedin', k.linkedin, 'authority', k.authority))
                FROM contacts k WHERE k.company_id = o.company_id) AS contacts_json,
             c.id AS c_id, c.name AS c_name, c.website AS c_website, c.phone AS c_phone, c.address AS c_address, c.city AS c_city,
@@ -95,6 +96,7 @@ export async function refineQueue(scope: RefineScope, limit = 500): Promise<Queu
         state: (r.c_state as string) ?? null, segment: (r.c_segment as string) ?? null,
         lat: (r.c_lat as number) ?? null, lng: (r.c_lng as number) ?? null,
         linkedin: (r.c_linkedin as string) ?? null, linkedin_checked_at: (r.c_linkedin_checked_at as string) ?? null,
+        tiktok: (r.c_tiktok as string) ?? null,
       },
       event: r.e_id
         ? {
@@ -172,7 +174,7 @@ export async function applyRefinements(runId: string | null, results: unknown[])
              instagram = COALESCE(instagram, ?), facebook = COALESCE(facebook, ?), tiktok = COALESCE(tiktok, ?), linkedin = COALESCE(linkedin, ?),
              updated_at = ? WHERE id = ?`,
           domain ? website : null, domain, str(co.phone, 40), str(co.address, 300), str(co.city, 120), state, lat, lng,
-          normalizeUrl(co.instagram), normalizeUrl(co.facebook), normalizeUrl(co.tiktok), liPage, now, opp.company_id,
+          normalizeUrl(co.instagram), normalizeUrl(co.facebook), tiktokProfileUrl(co.tiktok), liPage, now, opp.company_id,
         ),
       );
     }

@@ -37,6 +37,7 @@ async function discardBody(request: Request): Promise<void> {
 const MACHINE_DOORS = new Set([
   "/api/import", "/api/status", "/api/facebook/watchlist", "/api/facebook/communities", "/api/facebook/found", "/api/facebook/webhook",
   "/api/linkedin/titles", "/api/linkedin/found",
+  "/api/tiktok/watchlist",
 ]);
 
 export const onRequest = defineMiddleware(async (context, next) => {

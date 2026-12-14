@@ -15,7 +15,7 @@ Content-Type: application/json
 }
 ```
 
-- `source`: a short, stable name for where the records came from (`google-maps`, `eventeny`, `edmtrain`, `festival-sites`, `facebook-search`, `facebook-pages`, `linkedin-search`, `linkedin-pages`; Facebook is covered in `docs/FACEBOOK.md`, LinkedIn in `docs/LINKEDIN.md`). It is shown to the owners and is part of how duplicates are matched, so use the same name every run. `manual` and `linkedin-manual` (Quick-Paste on the LinkedIn page) are reserved.
+- `source`: a short, stable name for where the records came from (`google-maps`, `eventeny`, `edmtrain`, `festival-sites`, `facebook-search`, `facebook-pages`, `linkedin-search`, `linkedin-pages`, `mediadock-tiktok`, `tiktok-competitor`, `tiktok-discovery`; Facebook is covered in `docs/FACEBOOK.md`, LinkedIn in `docs/LINKEDIN.md`, TikTok in `docs/TIKTOK.md`). It is shown to the owners and is part of how duplicates are matched, so use the same name every run. `manual`, `linkedin-manual` and `tiktok-manual` (Quick-Paste on the LinkedIn and TikTok pages) are reserved for the app's own screens.
 - `records`: up to **200** per request. Send more in further requests.
 - Local testing: `http://localhost:4330/api/import` with the `IMPORT_TOKEN` from `.env`.
 
@@ -92,6 +92,7 @@ A record is one lead: a business, optionally an event it runs, and whoever to co
 | `lat`, `lng` | Decimal degrees. Send them when you have them: distance from home base and the area (Local, Regional, Extended, National) are worked out from them. |
 | `contacts[].email` | Only publicly listed business addresses. Invalid addresses are dropped. |
 | `company.linkedin` | A public LinkedIn company page (`linkedin.com/company/…`, `/school/…` or `/showcase/…`). Cleaned to its plain address; anything else is dropped. |
+| `company.tiktok` | The company's own TikTok account (`tiktok.com/@name`). Cleaned to its plain address; a video link is cut down to its account, and anything else is dropped. Never a competitor's or a creator's account. |
 | `contacts[].linkedin` | A public LinkedIn profile (`linkedin.com/in/…`). Cleaned to its plain address. A person is matched by email, then by this profile, then by name at the same company. A contact needs at least a name, email, phone or profile. |
 | `contacts[].authority` | `approver` (approves vendors), `influencer`, `general` or `unknown`. Leave it out and the CRM works it out from `role` with the same title list the LinkedIn page uses (`src/lib/linkedin-titles.json`). Fills `unknown` only; an owner's choice is kept. |
 | `attendance`, `vendor_fee` | Numbers. |

@@ -1,0 +1,57 @@
+---
+/**
+ * One-tap TikTok searches for a lead or company. They open in the owner's own TikTok or browser;
+ * nothing signs in for them. Shown until the company has a TikTok link saved.
+ */
+import { googleTikTokUrl, searchUrl, userSearchUrl } from "../lib/tiktok";
+
+interface Props {
+  companyName: string;
+  city?: string | null;
+  state?: string | null;
+  tiktok?: string | null;
+  editHref?: string | null;
+}
+const { companyName, city, state, tiktok, editHref } = Astro.props;
+const place = [city, state].filter(Boolean).join(" ");
+---
+
+<section class="tt-look" aria-label="Search on TikTok">
+  <p class="tt-title">{tiktok ? "On TikTok" : "Search on TikTok"}</p>
+  <div class="tt-buttons">
+    {tiktok && <a class="tt-btn primary" href={tiktok} target="_blank" rel="noopener noreferrer">Open their TikTok</a>}
+    {!tiktok && <a class="tt-btn primary" href={userSearchUrl(companyName)} target="_blank" rel="noopener noreferrer">Find their account</a>}
+    <a class="tt-btn" href={searchUrl([companyName, place].filter(Boolean).join(" "))} target="_blank" rel="noopener noreferrer">Videos about them</a>
+    <a class="tt-btn" href={searchUrl(`${companyName} food truck`)} target="_blank" rel="noopener noreferrer">Food trucks there</a>
+  </div>
+  <p class="tt-more">
+    Not signed in to TikTok? <a href={googleTikTokUrl(`"${companyName}"`)} target="_blank" rel="noopener noreferrer">Search through Google</a>.{" "}
+    {!tiktok && editHref && <>Found their account? <a href={editHref}>Save the link</a>.{" "}</>}
+    Saw a video worth keeping? <a href="/tiktok/paste">Paste its link</a>.
+  </p>
+</section>
+
+<style>
+  .tt-look {
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-left: 4px solid #111;
+    border-radius: var(--radius);
+    box-shadow: var(--shadow);
+    padding: 14px;
+    margin: 0 0 12px;
+  }
+  .tt-title { margin: 0 0 10px; font-family: var(--display); font-weight: 700; }
+  .tt-buttons { display: flex; flex-wrap: wrap; gap: 8px; }
+  .tt-btn {
+    display: inline-flex; align-items: center; min-height: 42px; padding: 8px 14px; border-radius: 999px;
+    background: var(--sunk); color: var(--ink); font-weight: 600; font-size: 14.5px; text-decoration: none;
+  }
+  .tt-btn.primary { background: #111; color: #fff; }
+  .tt-btn:hover { filter: brightness(1.06); text-decoration: none; }
+  .tt-more { margin: 10px 0 0; color: var(--muted); font-size: 13.5px; }
+  @media (prefers-color-scheme: dark) {
+    .tt-look { border-left-color: #fe2c55; }
+    .tt-btn.primary { background: #fe2c55; }
+  }
+</style>

@@ -1,5 +1,6 @@
 ---
 import LinkedInLookup from "../../components/LinkedInLookup.astro";
+import TikTokLookup from "../../components/TikTokLookup.astro";
 import SocialLinks from "../../components/SocialLinks.astro";
 import Ticket from "../../components/Ticket.astro";
 import App from "../../layouts/App.astro";
@@ -134,6 +135,7 @@ const otherEvents = events.filter((e) => !leadEvents.has(e.id));
   {company.phone && <div class="row" style="margin-bottom:10px"><a class="btn small" href={telHref(company.phone)}>Call {company.phone}</a></div>}
   <SocialLinks website={company.website} instagram={company.instagram} facebook={company.facebook} tiktok={company.tiktok} linkedin={company.linkedin} editHref="#edit" />
   <LinkedInLookup companyId={company.id} companyName={company.name} segment={company.segment} state={company.state} city={company.city} companyLinkedin={company.linkedin} />
+  <TikTokLookup companyName={company.name} city={company.city} state={company.state} tiktok={company.tiktok} editHref="#edit" />
 
   <section class="section">
     <h2>Leads <span class="count">{opps.length}</span></h2>

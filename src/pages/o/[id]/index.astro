@@ -1,6 +1,7 @@
 ---
 import LinkedInLookup from "../../../components/LinkedInLookup.astro";
 import SocialLinks from "../../../components/SocialLinks.astro";
+import TikTokLookup from "../../../components/TikTokLookup.astro";
 import App from "../../../layouts/App.astro";
 import {
   applicationStatusLabel, AUTHORITIES, CONFIDENCE_IDS, CONFIDENCES, CRITERIA, KIND_LABELS, LOG_KIND_IDS, LOG_KINDS, segmentLabel, STAGES,
@@ -235,6 +236,9 @@ const whereLine = [event?.venue, place(opp.city, opp.state)].filter(Boolean).joi
 
   {opp.company_id && opp.company_name && (
     <LinkedInLookup companyId={opp.company_id} companyName={opp.company_name} segment={opp.segment} state={opp.state} city={opp.city} companyLinkedin={company?.linkedin} />
+  )}
+  {opp.company_id && opp.company_name && (
+    <TikTokLookup companyName={opp.company_name} city={opp.city} state={opp.state} tiktok={company?.tiktok} editHref={`/c/${opp.company_id}#edit`} />
   )}
 
   <section class="section">

@@ -1,0 +1,288 @@
+---
+/**
+ * Quick-Paste: an owner pastes a TikTok video's link. The CRM asks TikTok's free oEmbed address for
+ * the caption (or the owner pastes it), reads it (fixed patterns, then the AI when it's set up),
+ * and fills a form. Nothing is saved until the owner checks the fields and taps "Add to pipeline",
+ * which goes through importRecords like every other lead.
+ *
+ * "Another food truck posted this" turns the read around: the lead is the place hosting the truck,
+ * and the truck's own account is never saved on it.
+ */
+import App from "../../layouts/App.astro";
+import { aiConfigured, aiReadTikTok, aiUsage } from "../../lib/ai";
+import { SEGMENTS } from "../../lib/constants";
+import { batch, first, stmt } from "../../lib/db";
+import { readPost, scamFlags, type PostFacts } from "../../lib/facebook";
+import { importRecords } from "../../lib/import";
+import { activity } from "../../lib/opps";
+import { addWatch, classifyTtUrl, fetchOEmbed, handleUrl, hashtagsIn, roleIsHost, tiktokProfileUrl, TT_ROLES, ttRoleLabel, ttSourceId, type Watch } from "../../lib/tiktok";
+import { nowIso, text, today } from "../../lib/util";
+
+const user = Astro.locals.user;
+let step: "paste" | "review" = "paste";
+let error = "";
+let note = "";
+let aiNote = "";
+let flags: string[] = [];
+let v: Record<string, string> = { video_url: Astro.url.searchParams.get("url") ?? "" };
+
+const get = (form: FormData, name: string) => (typeof form.get(name) === "string" ? (form.get(name) as string).trim() : "");
+const watched = (handle: string | undefined) =>
+  handle ? first<Watch>("SELECT * FROM tiktok_watchlist WHERE kind = 'account' AND value = ?", handle) : Promise.resolve(null);
+
+if (Astro.request.method === "POST") {
+  const form = await Astro.request.formData();
+  const action = get(form, "_action");
+  v = Object.fromEntries([...form.keys()].map((k) => [k, get(form, k)]));
+  let caption = text(form.get("caption"), 8000) ?? "";
+  flags = caption ? scamFlags(caption) : [];
+
+  if (action === "read") {
+    const where = classifyTtUrl(v.video_url);
+    if (where.kind !== "video" && where.kind !== "short") {
+      error = where.kind === "profile"
+        ? "That's an account, not a video. Open one of its videos, tap Share, then Copy link."
+        : "That isn't a TikTok video link. In TikTok, tap Share on the video, then Copy link.";
+    } else {
+      const embed = await fetchOEmbed(v.video_url);
+      const handle = (embed.ok ? embed.handle : null) ?? where.handle ?? "";
+      const videoId = (embed.ok ? embed.id : null) ?? where.id ?? "";
+      if (!caption && embed.ok && embed.caption) caption = embed.caption;
+      v = { ...v, handle, video_id: videoId, video_url: handle && videoId ? `${handleUrl(handle)}/video/${videoId}` : (where.url ?? v.video_url), caption };
+      if (!caption) {
+        note = embed.ok
+          ? "TikTok didn't hand over this video's caption. Open the video, tap the caption to expand it, copy it, and paste it below."
+          : embed.reason;
+      } else {
+        flags = scamFlags(caption);
+        const list = await watched(handle || undefined);
+        const competitor = v.competitor === "1" || list?.role === "competitor_truck";
+        // Fixed patterns first, then the AI fills what they missed. Every AI value is checked against the caption.
+        const facts: PostFacts = readPost(caption);
+        const ai = await aiReadTikTok(caption, competitor);
+        if (ai.ok) {
+          for (const [k, val] of Object.entries(ai.facts)) if ((facts as Record<string, unknown>)[k] === undefined) (facts as Record<string, unknown>)[k] = val;
+          aiNote = "Read by AI and checked against the caption. Anything the caption doesn't say is left empty.";
+        } else aiNote = ai.reason;
+        const tags = hashtagsIn(caption).slice(0, 12);
+        const notes = [
+          facts.summary,
+          facts.date_text && !facts.start_date ? `Date as written (no year given): ${facts.date_text}` : null,
+          facts.deadline_text && !facts.application_deadline ? `Deadline as written: ${facts.deadline_text}` : null,
+          competitor
+            ? `${handle ? `@${handle}` : "Another food truck"} (another food truck) posted on TikTok that it would be here: this place books outside food. Pasted ${today()}.`
+            : `From a TikTok video${handle ? ` by @${handle}` : ""}, pasted ${today()}.`,
+          tags.length ? `Hashtags: ${tags.map((t) => `#${t}`).join(" ")}` : null,
+        ].filter(Boolean);
+        // The posting account is the organizer's own only when it isn't a competitor or a local creator.
+        const ownAccount = handle && !competitor && (!list || roleIsHost(list.role));
+        v = {
+          ...v,
+          competitor: competitor ? "1" : "",
+          company: facts.company_name ?? "",
+          segment: facts.segment ?? (list && !competitor && list.segment ? list.segment : "other"),
+          event: facts.event_name ?? "",
+          start_date: facts.start_date ?? "",
+          end_date: facts.end_date ?? "",
+          venue: facts.venue ?? "",
+          city: facts.city ?? "",
+          state: facts.state ?? "",
+          contact_name: competitor ? "" : (facts.contact_name ?? ""),
+          contact_role: competitor ? "" : (facts.contact_role ?? ""),
+          contact_email: competitor ? "" : (facts.email ?? ""),
+          contact_phone: competitor ? "" : (facts.phone ?? ""),
+          vendor_fee: facts.vendor_fee ? String(facts.vendor_fee) : "",
+          application_url: facts.application_url ?? "",
+          application_deadline: facts.application_deadline ?? "",
+          notes: notes.join("\n"),
+          company_tiktok: ownAccount ? handleUrl(handle) : "",
+          watch_role: list ? "" : competitor ? "competitor_truck" : "",
+          on_list: list ? ttRoleLabel(list.role) : "",
+        };
+        step = "review";
+      }
+    }
+  } else if (action === "save") {
+    step = "review";
+    const competitor = v.competitor === "1";
+    const companyTiktok = v.company_tiktok ? tiktokProfileUrl(v.company_tiktok) : null;
+    if (!v.company && !v.event) error = competitor ? "Fill in the place hosting the truck, or the event's name." : "Fill in who is asking (the organizer) or the event's name.";
+    else if (v.company_tiktok && !companyTiktok) error = "The organizer's TikTok isn't a TikTok account link. Fix it or leave it empty.";
+    else if (competitor && companyTiktok && v.handle && companyTiktok === handleUrl(v.handle)) error = "That TikTok account is the other food truck's. Leave the organizer's TikTok empty unless you know the host's own account.";
+    else {
+      const hasEvent = Boolean(v.event);
+      const record = {
+        source_id: ttSourceId(v.video_id) ?? undefined,
+        source_url: classifyTtUrl(v.video_url).url ?? undefined,
+        company: v.company
+          ? { name: v.company, segment: v.segment, tiktok: companyTiktok ?? undefined, ...(hasEvent ? {} : { city: v.city, state: v.state }) }
+          : undefined,
+        contacts: [{ name: v.contact_name, role: v.contact_role, email: v.contact_email, phone: v.contact_phone }],
+        event: hasEvent ? { name: v.event, start_date: v.start_date, end_date: v.end_date, venue: v.venue, city: v.city, state: v.state } : undefined,
+        opportunity: {
+          title: v.event || undefined,
+          segment: v.segment,
+          vendor_fee: v.vendor_fee,
+          application_url: v.application_url,
+          application_deadline: v.application_deadline,
+          notes: [v.notes, flags.length ? `Scam signs flagged when pasted: ${flags.join("; ")}.` : ""].filter(Boolean).join("\n"),
+        },
+      };
+      // An owner watched the video and checked every field: verified, and theirs.
+      const result = await importRecords(competitor ? "tiktok-competitor" : "tiktok-manual", [record], { userId: user.id, verification: "verified", handTyped: true });
+      const id = result.opportunityIds[0];
+      if (id) {
+        // The caption stays on the lead's timeline as evidence, even when it matched an existing lead.
+        const statements = [
+          activity({ opportunityId: id, userId: user.id, kind: "note", subject: `TikTok video${v.handle ? ` by @${v.handle}` : ""}`, body: [caption, record.source_url].filter(Boolean).join("\n\n") }),
+        ];
+        if (v.handle) statements.push(stmt("UPDATE tiktok_watchlist SET last_checked_at = ?, updated_at = ? WHERE kind = 'account' AND value = ?", today(), nowIso(), v.handle));
+        await batch(statements);
+        if (v.handle && TT_ROLES.some((r) => r.id === v.watch_role)) {
+          await addWatch([{ kind: "account", value: v.handle, role: v.watch_role, segment: v.watch_role === "competitor_truck" ? "other" : v.segment, state: v.state }], "manual", user.id);
+        }
+        return Astro.redirect(`/o/${id}`, 303);
+      }
+      error = result.errors[0]?.error ?? "That couldn't be saved.";
+    }
+  }
+}
+
+const usage = aiConfigured() ? await aiUsage("tt_paste") : null;
+const segment = v.segment ?? "other";
+const competitor = v.competitor === "1";
+---
+
+<App title="Paste a TikTok video" nav="tiktok">
+  <a class="back" href="/tiktok">‹ TikTok</a>
+  <header class="head">
+    <div class="titles">
+      <h1>Paste a TikTok video</h1>
+      <p class="sub">{step === "paste" ? "In TikTok, tap Share on the video, then Copy link. Paste it here." : "Check every field against the video. Empty means the caption didn't say."}</p>
+    </div>
+  </header>
+
+  {error && <p class="flash bad">{error}</p>}
+  {note && <p class="flash">{note}</p>}
+  {flags.length > 0 && (
+    <div class="banner scam" role="alert">
+      <span><b>Possible scam.</b> {flags.join("; ")}. Don't pay any fee until you've confirmed the organizer through an official website or phone number.</span>
+    </div>
+  )}
+
+  {
+    step === "paste" ? (
+      <form method="post" class="form">
+        <input type="hidden" name="_action" value="read" />
+        <div class="card form">
+          <label class="field">
+            <span>Link to the video</span>
+            <input type="text" name="video_url" value={v.video_url} required inputmode="url" autocapitalize="none" autocorrect="off" placeholder="tiktok.com/@…/video/… or vm.tiktok.com/…" />
+          </label>
+          <label class="field">
+            <span>The caption <span class="aside">optional: the CRM asks TikTok for it; paste it if that comes back empty</span></span>
+            <textarea name="caption" rows="6" placeholder="Find us at Riverbend Brewery this Saturday! 🍕">{v.caption}</textarea>
+          </label>
+          <label class="check">
+            <input type="checkbox" name="competitor" value="1" checked={competitor} />
+            <span>Another food truck posted this. <span class="aside">The lead is the place hosting them, not the truck.</span></span>
+          </label>
+        </div>
+        <button class="btn primary block" type="submit">Read the video</button>
+        <p class="hint">
+          {usage ? `AI reading is on (${usage.used} of ${usage.cap} reads used this month).` : "AI reading is off; fields are filled by pattern matching. See docs/TIKTOK.md to turn it on."}
+          {" "}Nothing is saved until you tap Add to pipeline.
+        </p>
+      </form>
+    ) : (
+      <form method="post" class="form">
+        <input type="hidden" name="_action" value="save" />
+        <input type="hidden" name="video_url" value={v.video_url} />
+        <input type="hidden" name="video_id" value={v.video_id} />
+        <input type="hidden" name="handle" value={v.handle} />
+        <input type="hidden" name="caption" value={v.caption} />
+        <input type="hidden" name="competitor" value={v.competitor} />
+        <input type="hidden" name="on_list" value={v.on_list} />
+        {aiNote && <p class="hint">{aiNote}</p>}
+        {competitor && <p class="flash">Reading this as another food truck's video{v.handle ? ` (@${v.handle})` : ""}. The lead below is the place hosting them.</p>}
+
+        <details class="fold">
+          <summary>The caption{v.handle ? ` from @${v.handle}` : ""}</summary>
+          <p class="inner pre">{v.caption}</p>
+          <p class="inner"><a href={v.video_url} target="_blank" rel="noopener noreferrer">Open the video</a></p>
+        </details>
+
+        <div class="card form">
+          <label class="field"><span>{competitor ? "Place hosting the truck" : "Who is asking (organizer)"}</span><input type="text" name="company" value={v.company} autocapitalize="words" /></label>
+          <div class="grid2 stack-phone">
+            <label class="field"><span>Type</span>
+              <select name="segment">{SEGMENTS.map((s) => <option value={s.id} selected={segment === s.id}>{s.label}</option>)}</select>
+            </label>
+            <label class="field"><span>Event name</span><input type="text" name="event" value={v.event} autocapitalize="words" /></label>
+          </div>
+          <div class="grid2">
+            <label class="field"><span>Starts</span><input type="date" name="start_date" value={v.start_date} /></label>
+            <label class="field"><span>Ends</span><input type="date" name="end_date" value={v.end_date} /></label>
+          </div>
+          <label class="field"><span>Venue</span><input type="text" name="venue" value={v.venue} /></label>
+          <div class="grid2">
+            <label class="field"><span>City</span><input type="text" name="city" value={v.city} autocapitalize="words" /></label>
+            <label class="field"><span>State</span><input type="text" name="state" value={v.state} maxlength="2" autocapitalize="characters" /></label>
+          </div>
+          <label class="field">
+            <span>{competitor ? "The host's own TikTok" : "Organizer's TikTok"} <span class="aside">{competitor ? "leave empty unless you know it" : "empty if this account isn't theirs"}</span></span>
+            <input type="text" name="company_tiktok" value={v.company_tiktok} inputmode="url" autocapitalize="none" autocorrect="off" placeholder="tiktok.com/@…" />
+          </label>
+        </div>
+
+        <div class="card form">
+          <div class="grid2 stack-phone">
+            <label class="field"><span>Contact name</span><input type="text" name="contact_name" value={v.contact_name} autocapitalize="words" /></label>
+            <label class="field"><span>Role</span><input type="text" name="contact_role" value={v.contact_role} /></label>
+          </div>
+          <div class="grid2 stack-phone">
+            <label class="field"><span>Email</span><input type="email" name="contact_email" value={v.contact_email} autocapitalize="none" /></label>
+            <label class="field"><span>Phone</span><input type="tel" name="contact_phone" value={v.contact_phone} /></label>
+          </div>
+          <div class="grid2 stack-phone">
+            <label class="field"><span>Vendor fee ($)</span><input type="text" name="vendor_fee" value={v.vendor_fee} inputmode="decimal" /></label>
+            <label class="field"><span>Apply by</span><input type="date" name="application_deadline" value={v.application_deadline} /></label>
+          </div>
+          <label class="field"><span>Vendor application link</span><input type="text" name="application_url" value={v.application_url} inputmode="url" autocapitalize="none" /></label>
+          <label class="field"><span>Notes</span><textarea name="notes" rows="4">{v.notes}</textarea></label>
+        </div>
+
+        {v.handle && (
+          <div class="card form">
+            {v.on_list ? (
+              <p class="hint flat">@{v.handle} is already on the watch list ({v.on_list}).</p>
+            ) : (
+              <label class="field"><span>Watch @{v.handle} from now on?</span>
+                <select name="watch_role">
+                  <option value="">No</option>
+                  {TT_ROLES.map((r) => <option value={r.id} selected={r.id === v.watch_role}>Yes, as a {r.label.toLowerCase()}</option>)}
+                </select>
+              </label>
+            )}
+          </div>
+        )}
+
+        <button class="btn primary block" type="submit">Add to pipeline</button>
+        <p class="hint">If this lead is already in the CRM, it's topped up (empty fields only) and the caption is added to its timeline.</p>
+      </form>
+    )
+  }
+</App>
+
+<style>
+  .hint { color: var(--muted); font-size: 14px; margin-top: 10px; }
+  .hint.flat { margin: 0; }
+  .pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 14px; }
+  .scam { align-items: flex-start; }
+  .card.form + .card.form { margin-top: 12px; }
+  .check { display: flex; gap: 10px; align-items: flex-start; min-height: 44px; font-weight: 600; }
+  .check input { width: 22px; height: 22px; min-height: 0; flex-shrink: 0; margin-top: 2px; }
+  .check .aside, .field .aside { color: var(--muted); font-weight: 400; }
+  /* Phone date pickers won't shrink below their own width otherwise, and push the page sideways. */
+  .card input, .card select { min-width: 0; }
+</style>

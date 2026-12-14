@@ -1,0 +1,313 @@
+---
+/**
+ * TikTok board: one-tap hashtag searches for each kind of lead, the shared watch list
+ * (accounts MediaDock downloads, hashtags and phrases), and the way into Quick-Paste.
+ * The CRM never logs in to TikTok. Owners browse; the board keeps track.
+ */
+import App from "../../layouts/App.astro";
+import { SEGMENT_IDS, SEGMENTS, segmentLabel, TERRITORIES, territoryLabel } from "../../lib/constants";
+import { batch, stmt } from "../../lib/db";
+import { activity } from "../../lib/opps";
+import {
+  addWatch, getWatch, listWatch, searchUrl, tagUrl, TT_KINDS, TT_MARKETS, TT_ROLE_IDS, TT_ROLES, TT_VENDOR_SEARCHES, ttRoleLabel, watchValue, type Watch,
+} from "../../lib/tiktok";
+import { fmtDate, normalizeState, nowIso, relDay, text, today } from "../../lib/util";
+
+const user = Astro.locals.user;
+let error = "";
+let flash = "";
+const shownName = (w: Pick<Watch, "kind" | "value">) => (w.kind === "account" ? `@${w.value}` : w.kind === "hashtag" ? `#${w.value}` : `"${w.value}"`);
+const filter = Astro.url.searchParams.get("role") ?? "";
+const back = (id?: string) => `/tiktok${filter ? `?role=${encodeURIComponent(filter)}` : ""}#${id ? `w${id}` : "list"}`;
+
+if (Astro.request.method === "POST") {
+  const form = await Astro.request.formData();
+  const action = form.get("_action");
+  if (action === "add") {
+    const w = watchValue(form.get("kind"), form.get("value"));
+    if (!w) error = "That isn't a TikTok account, hashtag or search phrase. For an account, paste its profile link or type its @name.";
+    else {
+      const r = await addWatch(
+        [{ kind: w.kind, value: w.value, role: form.get("role"), segment: form.get("segment"), territory: form.get("territory"), state: form.get("state"), notes: form.get("notes") }],
+        "manual", user.id,
+      );
+      if (r.known) error = "That one is already on the list.";
+      else return Astro.redirect("/tiktok?added=1#list", 303);
+    }
+  } else if (action === "all-in-mediadock") {
+    const waiting = (await listWatch()).filter((w) => w.kind === "account" && w.active && !w.in_mediadock);
+    if (waiting.length) {
+      await batch([
+        stmt("UPDATE tiktok_watchlist SET in_mediadock = 1, updated_at = ? WHERE kind = 'account' AND active = 1 AND in_mediadock = 0", nowIso()),
+        activity({ userId: user.id, kind: "edit", subject: `TikTok board: marked ${waiting.length} ${waiting.length === 1 ? "account" : "accounts"} as added to MediaDock` }),
+      ]);
+    }
+    return Astro.redirect("/tiktok#list", 303);
+  } else {
+    const w = await getWatch(String(form.get("id") ?? ""));
+    if (w) {
+      const now = nowIso();
+      const name = shownName(w);
+      if (action === "checked") {
+        await batch([
+          stmt("UPDATE tiktok_watchlist SET last_checked_at = ?, updated_at = ? WHERE id = ?", today(), now, w.id),
+          activity({ userId: user.id, kind: "edit", subject: `TikTok board: checked ${name}` }),
+        ]);
+      } else if (action === "mediadock") {
+        const on = w.in_mediadock ? 0 : 1;
+        await batch([
+          stmt("UPDATE tiktok_watchlist SET in_mediadock = ?, updated_at = ? WHERE id = ?", on, now, w.id),
+          activity({ userId: user.id, kind: "edit", subject: `TikTok board: ${name} ${on ? "added to" : "taken out of"} MediaDock` }),
+        ]);
+      } else if (action === "save") {
+        const role = String(form.get("role"));
+        const segment = String(form.get("segment"));
+        const territory = String(form.get("territory"));
+        const last = String(form.get("last_checked_at") ?? "");
+        await batch([
+          stmt(
+            `UPDATE tiktok_watchlist SET role = ?, segment = ?, territory = ?, state = ?, active = ?, in_mediadock = ?, last_checked_at = ?, notes = ?, updated_at = ? WHERE id = ?`,
+            TT_ROLE_IDS.includes(role) ? role : w.role,
+            SEGMENT_IDS.includes(segment) ? segment : w.segment,
+            TERRITORIES.some((t) => t.id === territory) ? territory : null,
+            normalizeState(form.get("state")),
+            form.get("active") === "1" ? 1 : 0,
+            w.kind === "account" && form.get("in_mediadock") === "1" ? 1 : 0,
+            /^\d{4}-\d{2}-\d{2}$/.test(last) ? last : null,
+            text(form.get("notes"), 4000),
+            now,
+            w.id,
+          ),
+          activity({ userId: user.id, kind: "edit", subject: `TikTok board: edited ${name}` }),
+        ]);
+      } else if (action === "delete") {
+        await batch([
+          stmt("DELETE FROM tiktok_watchlist WHERE id = ?", w.id),
+          activity({ userId: user.id, kind: "edit", subject: `TikTok board: removed ${name}`, body: w.url }),
+        ]);
+        return Astro.redirect(back(), 303);
+      }
+      return Astro.redirect(back(w.id), 303);
+    }
+  }
+}
+if (Astro.url.searchParams.get("added")) flash = "Added to the watch list.";
+
+const rows = await listWatch();
+const shown = TT_ROLE_IDS.includes(filter) ? rows.filter((r) => r.role === filter) : rows;
+const counts = Object.fromEntries(TT_ROLES.map((r) => [r.id, rows.filter((x) => x.role === r.id).length]));
+const toAdd = rows.filter((r) => r.kind === "account" && r.active && !r.in_mediadock);
+const priorityClass = (p: string) => (p === "Very high" ? "hot" : p === "High" ? "soon" : "");
+---
+
+<App title="TikTok" nav="tiktok">
+  <header class="head">
+    <div class="titles">
+      <h1>TikTok</h1>
+      <p class="sub">Search TikTok in one tap, keep one list of accounts to watch, and paste a good video straight into the pipeline.</p>
+    </div>
+  </header>
+
+  {error && <p class="flash bad">{error}</p>}
+  {flash && <p class="flash">{flash}</p>}
+
+  <a class="card paste" href="/tiktok/paste">
+    <span class="t">Paste a TikTok video</span>
+    <span class="s">Saw "food vendors wanted", or another truck saying where it'll be this weekend? Copy the video's link, paste it here, check the fields, add it to the pipeline.</span>
+  </a>
+
+  {toAdd.length > 0 && (
+    <section class="section" id="mediadock">
+      <h2 class="fresh">Add to MediaDock <span class="count">{toAdd.length}</span></h2>
+      <p class="hint">These accounts are on the watch list but not in MediaDock yet. Copy the links, open MediaDock, choose <b>Batch links</b>, paste, and save them as creators. Then mark them added.</p>
+      <textarea class="links" readonly rows={Math.min(8, toAdd.length + 1)} aria-label="Account links for MediaDock">{toAdd.map((r) => r.url).join("\n")}</textarea>
+      <form method="post" class="row">
+        <input type="hidden" name="_action" value="all-in-mediadock" />
+        <button class="btn small" type="submit">I added them all to MediaDock</button>
+      </form>
+    </section>
+  )}
+
+  <section class="section">
+    <h2>People asking for vendors</h2>
+    <p class="hint">Opens TikTok's own search. Sort by newest inside TikTok.</p>
+    <div class="chips">
+      {TT_VENDOR_SEARCHES.map((q) => <a class="ttpill" href={searchUrl(q)} target="_blank" rel="noopener noreferrer">{q}</a>)}
+    </div>
+    <form class="row search-own" action="https://www.tiktok.com/search" method="get" target="_blank">
+      <input type="search" name="q" placeholder="Your own search, e.g. food truck Edison" aria-label="Search TikTok" />
+      <button class="btn small" type="submit">Search</button>
+    </form>
+  </section>
+
+  <section class="section">
+    <h2>Hashtags by kind of lead</h2>
+    <p class="hint">Each tag opens on TikTok. Found an account worth watching? Add it to the list below.</p>
+    <div class="stack">
+      {TT_MARKETS.map((m, i) => (
+        <details class="fold" open={i < 2}>
+          <summary>{m.label} <span class:list={["chip", priorityClass(m.priority)]}>{m.priority}</span></summary>
+          <div class="inner chips">
+            {m.tags.map((t) => <a class="ttpill" href={tagUrl(t)} target="_blank" rel="noopener noreferrer">#{t}</a>)}
+          </div>
+        </details>
+      ))}
+    </div>
+  </section>
+
+  <section class="section" id="list">
+    <h2>Watch list <span class="count">{rows.length}</span></h2>
+    <p class="hint">Accounts here are the only TikTok folders the weekly MediaDock read looks at, so personal downloads stay out of the CRM.</p>
+    <nav class="filters" aria-label="Filter by role">
+      <a class="ttpill" href="/tiktok#list" aria-current={!filter ? "page" : undefined}>All</a>
+      {TT_ROLES.map((r) => (
+        <a class="ttpill" href={`/tiktok?role=${r.id}#list`} aria-current={filter === r.id ? "page" : undefined} title={r.hint}>
+          {r.label} <span class="count">{counts[r.id]}</span>
+        </a>
+      ))}
+    </nav>
+
+    <details class="fold add" open={Boolean(error)}>
+      <summary>Add an account, hashtag or phrase</summary>
+      <form method="post" class="inner form">
+        <input type="hidden" name="_action" value="add" />
+        <div class="grid2 stack-phone">
+          <label class="field"><span>What it is</span>
+            <select name="kind">{TT_KINDS.map((k) => <option value={k.id}>{k.label}</option>)}</select>
+          </label>
+          <label class="field"><span>Account link, @name, #hashtag or phrase</span>
+            <input type="text" name="value" required autocapitalize="none" autocorrect="off" placeholder="tiktok.com/@…" />
+          </label>
+        </div>
+        <div class="grid2 stack-phone">
+          <label class="field"><span>Role</span>
+            <select name="role">{TT_ROLES.map((r) => <option value={r.id}>{r.label}</option>)}</select>
+          </label>
+          <label class="field"><span>Kind of lead</span>
+            <select name="segment">{SEGMENTS.map((s) => <option value={s.id} selected={s.id === "other"}>{s.label}</option>)}</select>
+          </label>
+        </div>
+        <div class="grid2">
+          <label class="field"><span>Area</span>
+            <select name="territory"><option value="">Not set</option>{TERRITORIES.map((t) => <option value={t.id}>{t.label}</option>)}</select>
+          </label>
+          <label class="field"><span>State</span><input type="text" name="state" maxlength="2" autocapitalize="characters" /></label>
+        </div>
+        <label class="field"><span>Notes</span><textarea name="notes" rows="2"></textarea></label>
+        <p class="hint">A <b>competitor truck</b> is another food truck: its videos are read for the places that host it. The truck itself never becomes a lead.</p>
+        <button class="btn primary" type="submit">Add</button>
+      </form>
+    </details>
+
+    {shown.length === 0 && <p class="empty">Nothing here yet. Use the hashtag searches above, or let the scraper's weekly search add accounts it finds.</p>}
+    <div class="stack">
+      {shown.map((w) => (
+        <div class:list={["card ttw", { off: !w.active }]} id={`w${w.id}`}>
+          <div class="top">
+            <div class="grow">
+              <a class="t" href={w.url ?? "#"} target="_blank" rel="noopener noreferrer">{shownName(w)}</a>
+              <div class="row meta">
+                <span class:list={["chip", { go: w.role === "competitor_truck" }]}>{ttRoleLabel(w.role)}</span>
+                {w.segment && w.segment !== "other" && <span class="chip">{segmentLabel(w.segment)}</span>}
+                {(territoryLabel(w.territory) || w.state) && <span class="chip">{[territoryLabel(w.territory), w.state].filter(Boolean).join(" · ")}</span>}
+                {w.kind === "account" && <span class:list={["chip", w.in_mediadock ? "ok" : "soon"]}>{w.in_mediadock ? "In MediaDock" : "Not in MediaDock yet"}</span>}
+                {!w.active && <span class="chip">Paused</span>}
+                {w.source !== "manual" && <span class="chip new">Found by search</span>}
+              </div>
+            </div>
+            <form method="post">
+              <input type="hidden" name="id" value={w.id} />
+              <input type="hidden" name="_action" value="checked" />
+              <button class="btn small" type="submit" title="Mark that you looked at it today">Checked today</button>
+            </form>
+          </div>
+          <p class="s">{w.last_checked_at ? <>Last checked {fmtDate(w.last_checked_at)} ({relDay(w.last_checked_at)})</> : <span class="unknown">Never checked</span>}</p>
+          {w.notes && <p class="s pre">{w.notes}</p>}
+          <details class="fold">
+            <summary>Edit</summary>
+            <form method="post" class="inner form">
+              <input type="hidden" name="id" value={w.id} />
+              <input type="hidden" name="_action" value="save" />
+              <div class="grid2 stack-phone">
+                <label class="field"><span>Role</span>
+                  <select name="role">{TT_ROLES.map((r) => <option value={r.id} selected={r.id === w.role}>{r.label}</option>)}</select>
+                </label>
+                <label class="field"><span>Kind of lead</span>
+                  <select name="segment">{SEGMENTS.map((s) => <option value={s.id} selected={s.id === (w.segment ?? "other")}>{s.label}</option>)}</select>
+                </label>
+              </div>
+              <div class="grid2">
+                <label class="field"><span>Area</span>
+                  <select name="territory"><option value="">Not set</option>{TERRITORIES.map((t) => <option value={t.id} selected={t.id === w.territory}>{t.label}</option>)}</select>
+                </label>
+                <label class="field"><span>State</span><input type="text" name="state" value={w.state ?? ""} maxlength="2" autocapitalize="characters" /></label>
+              </div>
+              <div class="grid2 stack-phone">
+                <label class="field"><span>Watching</span>
+                  <select name="active"><option value="1" selected={w.active === 1}>Yes</option><option value="0" selected={w.active !== 1}>Paused</option></select>
+                </label>
+                {w.kind === "account" && (
+                  <label class="field"><span>Saved in MediaDock</span>
+                    <select name="in_mediadock"><option value="1" selected={w.in_mediadock === 1}>Yes</option><option value="0" selected={w.in_mediadock !== 1}>Not yet</option></select>
+                  </label>
+                )}
+              </div>
+              <label class="field"><span>Last checked</span><input type="date" name="last_checked_at" value={w.last_checked_at ?? ""} /></label>
+              <label class="field"><span>Notes</span><textarea name="notes" rows="2">{w.notes ?? ""}</textarea></label>
+              <div class="row"><button class="btn small primary" type="submit">Save</button></div>
+            </form>
+            <form method="post" class="inner" onsubmit="return confirm('Remove this from the watch list?')">
+              <input type="hidden" name="id" value={w.id} />
+              <input type="hidden" name="_action" value="delete" />
+              <button class="btn small danger" type="submit">Remove from list</button>
+            </form>
+          </details>
+        </div>
+      ))}
+    </div>
+  </section>
+
+  <section class="section">
+    <h2>House rules</h2>
+    <p class="hint">
+      Browse and post by hand from your own account. The CRM and the scraper never log in to TikTok, never follow, like,
+      comment or message anyone for you, and use no paid scraper. Watched accounts are downloaded by MediaDock on your own
+      computer. A crowd size worked out from views or footage is an estimate, and is marked as one.
+    </p>
+  </section>
+</App>
+
+<style>
+  .paste { display: grid; gap: 4px; text-decoration: none; color: inherit; border: 2px solid var(--lime); margin-bottom: 8px; }
+  .paste .t { font-weight: 700; font-size: 17px; color: var(--lime); }
+  .paste .s, .hint { color: var(--muted); font-size: 14px; }
+  .hint { margin-bottom: 10px; }
+  .hint b { color: var(--ink); font-weight: 600; }
+  .chips { display: flex; flex-wrap: wrap; gap: 8px; }
+  .ttpill {
+    display: inline-flex; align-items: center; gap: 6px; min-height: 40px; padding: 7px 14px; border-radius: 999px;
+    background: var(--surface); box-shadow: var(--shadow); color: var(--ink); font-size: 14.5px; font-weight: 600;
+    text-decoration: none; white-space: nowrap; flex-shrink: 0;
+  }
+  .ttpill:hover { background: var(--sunk); }
+  .ttpill[aria-current="page"] { background: var(--raspberry); color: var(--on-strong); }
+  .ttpill .count { opacity: 0.75; font-weight: 500; }
+  .chips .ttpill { white-space: normal; overflow-wrap: anywhere; }
+  details.fold .chips .ttpill { background: var(--sunk); box-shadow: none; }
+  details.fold > summary .chip { margin-left: 8px; }
+  .search-own { margin-top: 12px; gap: 8px; }
+  .search-own input { flex: 1; min-width: 0; }
+  .links { width: 100%; font-size: 13.5px; margin-bottom: 10px; white-space: pre; overflow-x: auto; }
+
+  .add { margin-bottom: 12px; }
+  .ttw { display: grid; gap: 7px; }
+  .ttw.off { opacity: 0.7; }
+  .ttw .top { display: flex; gap: 10px; align-items: flex-start; }
+  .ttw .t { font-weight: 700; overflow-wrap: anywhere; }
+  .ttw .meta { margin-top: 5px; gap: 6px; flex-wrap: wrap; }
+  .ttw .s { color: var(--muted); font-size: 14px; overflow-wrap: anywhere; }
+  .ttw .pre { white-space: pre-wrap; color: var(--ink); }
+  .ttw details.fold { box-shadow: none; background: var(--sunk); }
+  .ttw details.fold > summary { min-height: 42px; font-size: 14px; }
+  .card input, .card select, details.fold input, details.fold select { min-width: 0; }
+</style>

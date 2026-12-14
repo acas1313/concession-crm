@@ -20,6 +20,7 @@ import { all, batch, stmt } from "./db";
 import { authorityOf, companyPageUrl, profileUrl } from "./linkedin";
 import { milesBetween, territoryFor } from "./geo";
 import { getSettings } from "./settings";
+import { tiktokProfileUrl } from "./tiktok";
 import { isoDate, nameKey, newId, normalizeDomain, normalizeEmail, normalizeState, normalizeUrl, nowIso, num, str, text, today } from "./util";
 
 export const MAX_IMPORT_RECORDS = 200;
@@ -157,7 +158,7 @@ export async function importRecords(sourceRaw: string, records: unknown[], optio
       const companySourceId = str(company.source_id, 200) ?? (event ? null : recordSourceId);
       const nameMatch = key ? companyByName.get(`${key}|${state ?? ""}`) : undefined;
       companyId = (domain ? companyByDomain.get(domain) : undefined) ?? (companySourceId ? companyBySource.get(`${source}|${companySourceId}`) : undefined) ?? nameMatch ?? null;
-      const fields = [website, str(company.phone, 40), str(company.address, 300), str(company.city, 120), state, lat, lng, normalizeUrl(company.instagram), normalizeUrl(company.facebook), companyPageUrl(company.linkedin), normalizeUrl(company.tiktok)] as const;
+      const fields = [website, str(company.phone, 40), str(company.address, 300), str(company.city, 120), state, lat, lng, normalizeUrl(company.instagram), normalizeUrl(company.facebook), companyPageUrl(company.linkedin), tiktokProfileUrl(company.tiktok)] as const;
       if (companyId) {
         const known = companyInfo.get(companyId);
         // A domain is only filled in if no other company already has it.
