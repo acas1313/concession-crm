@@ -285,10 +285,10 @@ export async function importRecords(sourceRaw: string, records: unknown[], optio
       pending.push(
         stmt(
           `INSERT INTO opportunities (id, company_id, event_id, title, segment, territory, distance_miles, stage, owner_id, application_url,
-             application_opens, application_deadline, vendor_fee, notes, source_url, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, 'new', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+             application_opens, application_deadline, vendor_fee, notes, source_url, created_at, updated_at, seen_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, 'new', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           id, companyId, eventId, title, segment ?? "other", territoryFor(miles, state), miles, source === "manual" ? (options.userId ?? null) : null,
-          ...appFields, notes, sourceUrl, now, now,
+          ...appFields, notes, sourceUrl, now, now, source === "manual" ? now : null,
         ),
         stmt(
           "INSERT INTO activities (id, opportunity_id, company_id, user_id, kind, subject, created_at) VALUES (?, ?, ?, ?, 'import', ?, ?)",

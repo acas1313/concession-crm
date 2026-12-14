@@ -9,8 +9,11 @@ interface Props {
   /** Hide the stage chip where the surrounding column already says it. */
   showStage?: boolean;
   draggable?: boolean;
+  /** Extra data-* attributes, e.g. for sorting and filtering on the board. */
+  data?: Record<string, string>;
 }
-const { opp, showStage = true, draggable = false } = Astro.props;
+const { opp, showStage = true, draggable = false, data = {} } = Astro.props;
+const dataAttrs = Object.fromEntries(Object.entries(data).map(([k, v]) => [`data-${k}`, v]));
 const where = [opp.company_name && opp.company_name !== opp.title ? opp.company_name : null, place(opp.city, opp.state)].filter(Boolean).join(" · ");
 const closed = opp.stage === "done" || opp.stage === "lost";
 const deadlineIn = opp.application_deadline && !closed && opp.stage !== "booked" ? daysUntil(opp.application_deadline) : null;
@@ -19,7 +22,7 @@ const due = opp.next_action_date && !closed ? daysUntil(opp.next_action_date) : 
 const stageClass = opp.stage === "booked" || opp.stage === "done" ? "ok" : opp.stage === "replied" ? "hot" : "";
 ---
 
-<a class="ticket" href={`/o/${opp.id}`} data-id={opp.id} draggable={draggable ? "true" : undefined}>
+<a class:list={["ticket", { unseen: !opp.seen_at }]} href={`/o/${opp.id}`} data-id={opp.id} draggable={draggable ? "true" : undefined} {...dataAttrs}>
   <div class:list={["stub", `tier-${opp.tier ?? "none"}`]}>
     <span class="grade" aria-hidden="true">{opp.tier ?? "–"}</span>
     {opp.score !== null && <span class="score">{Math.round(opp.score)}</span>}
@@ -29,6 +32,7 @@ const stageClass = opp.stage === "booked" || opp.stage === "done" ? "ok" : opp.s
     <p class="title">{opp.title}</p>
     {where && <p class="where">{where}</p>}
     <div class="meta">
+      {!opp.seen_at && <span class="chip new">NEW</span>}
       {showStage && <span class:list={["chip", stageClass]}>{stageLabel(opp.stage)}</span>}
       {opp.start_date && <span class="chip">{fmtRange(opp.start_date, opp.end_date)}</span>}
       {showDeadline && <span class:list={["chip", deadlineIn! < 0 ? "hot" : "soon"]}>Apply by {fmtDate(opp.application_deadline)}</span>}

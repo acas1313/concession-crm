@@ -16,6 +16,7 @@ const id = Astro.params.id ?? "";
 const user = Astro.locals.user;
 let opp = await getOpp(id);
 if (!opp) return Astro.redirect("/pipeline", 303);
+if (!opp.seen_at) await run("UPDATE opportunities SET seen_at = ? WHERE id = ? AND seen_at IS NULL", nowIso(), id);
 const [users, settings] = await Promise.all([listUsers(), getSettings()]);
 
 if (Astro.request.method === "POST") {

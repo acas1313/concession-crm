@@ -185,6 +185,10 @@ a.ticket:hover { text-decoration: none; box-shadow: 0 0 0 2px var(--raspberry); 
 .chip.hot { background: var(--cherry-soft); color: var(--cherry); }
 .chip.ok { background: var(--lime-soft); color: var(--lime); }
 .chip.soon { background: var(--amber-soft); color: var(--amber); }
+/* A new lead nobody has opened yet. */
+.chip.new { background: var(--lime); color: var(--on-strong); letter-spacing: 0.04em; }
+.ticket.unseen { box-shadow: inset 4px 0 0 var(--lime), var(--shadow); }
+.section > h2.fresh { color: var(--lime); }
 
 /* ── Panels, facts, forms ────────────────────────────────────────────────── */
 .card { background: var(--surface); border-radius: var(--radius); box-shadow: var(--shadow); padding: 14px; }
@@ -266,6 +270,11 @@ details.fold > .inner { padding: 2px 14px 14px; }
 .col { flex: 0 0 100%; scroll-snap-align: center; min-width: 0; }
 .col > h2 { display: none; }
 .col .stack { min-height: 80px; }
+.col-tools { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-bottom: 10px; }
+.col-tools select { width: 100%; min-width: 0; min-height: 38px; padding: 5px 26px 5px 10px; font-size: 13.5px; text-overflow: ellipsis; }
+.col-tools select.on { border-color: var(--raspberry); color: var(--raspberry); font-weight: 600; }
+.ticket[hidden] { display: none; }
+.linkish { background: none; border: 0; padding: 0; color: var(--raspberry); font: inherit; font-weight: 600; text-decoration: underline; cursor: pointer; }
 .col .none { padding: 26px 12px; text-align: center; color: var(--muted); border: 1.5px dashed var(--line); border-radius: var(--radius); }
 @media (min-width: 900px) {
   .stage-tabs { display: none; }

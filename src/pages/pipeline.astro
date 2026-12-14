@@ -2,7 +2,7 @@
 import Ticket from "../components/Ticket.astro";
 import App from "../layouts/App.astro";
 import { CLOSED_STAGES, OPEN_STAGES, SEGMENTS, TERRITORIES } from "../lib/constants";
-import type { Param } from "../lib/db";
+import { all, type Param } from "../lib/db";
 import { listOpps } from "../lib/opps";
 import { listUsers } from "../lib/users";
 
@@ -29,6 +29,44 @@ else if (filter.owner) (where.push("o.owner_id = ?"), params.push(filter.owner))
 
 // Best grade first, then the nearest event date.
 const opps = await listOpps(where.join(" AND "), params, "o.score IS NULL, o.score DESC, e.start_date IS NULL, e.start_date ASC, o.updated_at DESC", 1000);
+// When each lead was last in touch: a call, a sent email or a reply. Used by the per-column filters and sorts.
+const contactRows = opps.length
+  ? await all<{ id: string; at: string }>(
+      `SELECT a.opportunity_id AS id, MAX(a.created_at) AS at FROM activities a
+       JOIN opportunities o ON o.id = a.opportunity_id
+       WHERE o.stage IN (${stages.map(() => "?").join(", ")})
+         AND (a.kind IN ('call', 'email_in') OR (a.kind = 'email_out' AND a.status = 'sent'))
+       GROUP BY a.opportunity_id`,
+      ...stages.map((s) => s.id),
+    )
+  : [];
+const lastContact = new Map(contactRows.map((r) => [r.id, r.at]));
+const ticketData = (o: (typeof opps)[number]) => ({
+  score: o.score === null ? "" : String(o.score),
+  created: o.created_at,
+  unseen: o.seen_at ? "" : "1",
+  updated: o.updated_at,
+  contact: lastContact.get(o.id) ?? "",
+  event: o.start_date ?? "",
+  "event-end": o.end_date ?? o.start_date ?? "",
+  next: o.next_action_date ?? "",
+});
+
+const SHOW_GROUPS = [
+  { label: "Added", options: [["unseen", "Not opened yet (NEW)"], ["added-1", "Added · 24 hrs"], ["added-7", "Added · 7 days"], ["added-30", "Added · 30 days"]] },
+  { label: "Contacted", options: [["contact-1", "Contacted · 24 hrs"], ["contact-7", "Contacted · 7 days"], ["contact-30", "Contacted · 30 days"], ["stale-7", "No contact 7+ days"], ["never", "Never contacted"]] },
+  { label: "Event", options: [["event-7", "Event · next 7 days"], ["event-30", "Event · next 30 days"], ["event-90", "Event · next 90 days"], ["event-none", "No event date"]] },
+];
+const SORTS = [
+  ["grade", "Best grade"],
+  ["recent", "Newest leads"],
+  ["event", "Event soonest"],
+  ["contact-new", "Last contacted"],
+  ["contact-old", "Longest no contact"],
+  ["updated", "Recently updated"],
+  ["next", "Next step due"],
+];
+
 const columns = stages.map((stage) => ({ ...stage, opps: opps.filter((o) => o.stage === stage.id) }));
 const filtered = Boolean(filter.segment || filter.territory || filter.tier || filter.owner);
 ---
@@ -77,9 +115,25 @@ const filtered = Boolean(filter.segment || filter.territory || filter.tier || fi
       columns.map((col) => (
         <section class="col" id={col.id} data-stage={col.id} aria-label={col.label}>
           <h2>{col.label} <span class="n">{col.opps.length}</span></h2>
+          {col.opps.length > 0 && (
+            <div class="col-tools">
+              <select class="col-show" aria-label={`Show in ${col.label}`}>
+                <option value="">Show all</option>
+                {SHOW_GROUPS.map((g) => (
+                  <optgroup label={g.label}>
+                    {g.options.map(([value, label]) => <option value={value}>{label}</option>)}
+                  </optgroup>
+                ))}
+              </select>
+              <select class="col-sort" aria-label={`Sort ${col.label}`}>
+                {SORTS.map(([value, label]) => <option value={value}>↕ {label}</option>)}
+              </select>
+            </div>
+          )}
           <div class="stack">
-            {col.opps.map((opp) => <Ticket opp={opp} showStage={false} draggable />)}
+            {col.opps.map((opp) => <Ticket opp={opp} showStage={false} draggable data={ticketData(opp)} />)}
             {col.opps.length === 0 && <p class="none">{filtered ? "Nothing here with these filters" : col.hint}</p>}
+            {col.opps.length > 0 && <p class="none col-empty" hidden>Nothing in this column matches. <button type="button" class="linkish col-reset">Show all</button></p>}
           </div>
         </section>
       ))
@@ -94,6 +148,108 @@ const filtered = Boolean(filter.segment || filter.territory || filter.tier || fi
     for (const el of Array.from(filters.getElementsByTagName("select"))) if (!el.value) el.disabled = true;
     filters.submit();
   });
+
+  // Each column has its own Show filter and Sort. Choices are remembered on this device.
+  // A <select>, typed loosely because the Workers types clash with the DOM's select type.
+  type Picker = HTMLElement & { value: string };
+  const hasOption = (el: Picker, value: unknown) => Array.from(el.querySelectorAll("option")).some((o) => o.getAttribute("value") === value);
+  const DAY = 86_400_000;
+  const localToday = () => {
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  };
+  const plusDays = (iso: string, days: number) => {
+    const d = new Date(`${iso}T12:00:00Z`);
+    d.setUTCDate(d.getUTCDate() + days);
+    return d.toISOString().slice(0, 10);
+  };
+  const ago = (iso: string | undefined) => (iso ? Date.now() - Date.parse(iso) : Infinity);
+
+  const matches = (t: HTMLElement, show: string): boolean => {
+    if (!show) return true;
+    const d = t.dataset;
+    const [kind, n] = show.split("-");
+    const days = Number(n);
+    switch (kind) {
+      case "unseen": return d.unseen === "1";
+      case "added": return ago(d.created) <= days * DAY;
+      case "contact": return ago(d.contact) <= days * DAY;
+      case "stale": return ago(d.contact) > days * DAY;
+      case "never": return !d.contact;
+      case "event": {
+        if (n === "none") return !d.event;
+        if (!d.event) return false;
+        const today = localToday();
+        // Counts an event already under way as coming up.
+        return (d.eventEnd || d.event) >= today && d.event <= plusDays(today, days);
+      }
+    }
+    return true;
+  };
+
+  // Missing values always sort to the bottom.
+  const cmp = (a: string | undefined, b: string | undefined, dir: 1 | -1) => {
+    if (!a && !b) return 0;
+    if (!a) return 1;
+    if (!b) return -1;
+    return a < b ? -dir : a > b ? dir : 0;
+  };
+  const sorters: Record<string, (a: DOMStringMap, b: DOMStringMap) => number> = {
+    recent: (a, b) => cmp(a.created, b.created, -1),
+    event: (a, b) => cmp(a.event, b.event, 1),
+    "contact-new": (a, b) => cmp(a.contact, b.contact, -1),
+    "contact-old": (a, b) => (!a.contact && !b.contact ? 0 : !a.contact ? -1 : !b.contact ? 1 : cmp(a.contact, b.contact, 1)),
+    updated: (a, b) => cmp(a.updated, b.updated, -1),
+    next: (a, b) => cmp(a.next, b.next, 1),
+  };
+
+  const applyColumn = (col: HTMLElement) => {
+    const show = col.querySelector<Picker>(".col-show");
+    const sort = col.querySelector<Picker>(".col-sort");
+    const stack = col.querySelector<HTMLElement>(".stack");
+    if (!show || !sort || !stack) return;
+    const tickets = Array.from(stack.querySelectorAll<HTMLElement>(".ticket"));
+    // The server already orders by grade, then event date. Remember that order to return to it.
+    for (const [i, t] of tickets.entries()) t.dataset.order ??= String(i);
+    const by = sorters[sort.value];
+    const sorted = [...tickets].sort((a, b) => (by ? by(a.dataset, b.dataset) : 0) || Number(a.dataset.order) - Number(b.dataset.order));
+    const empty = stack.querySelector<HTMLElement>(".col-empty");
+    let shown = 0;
+    for (const t of sorted) {
+      const ok = matches(t, show.value);
+      t.hidden = !ok;
+      if (ok) shown++;
+      stack.insertBefore(t, empty);
+    }
+    if (empty) empty.hidden = shown > 0;
+    show.classList.toggle("on", Boolean(show.value));
+    sort.classList.toggle("on", sort.value !== "grade");
+    const label = show.value ? `${shown}/${tickets.length}` : String(tickets.length);
+    const count = col.querySelector<HTMLElement>("h2 .n");
+    if (count) count.textContent = label;
+    const tabCount = document.querySelector<HTMLElement>(`.stage-tabs a[data-stage="${col.dataset.stage}"] .n`);
+    if (tabCount) tabCount.textContent = label;
+  };
+
+  for (const col of Array.from(document.querySelectorAll<HTMLElement>(".col"))) {
+    const key = `pipeline:${col.dataset.stage}`;
+    const show = col.querySelector<Picker>(".col-show");
+    const sort = col.querySelector<Picker>(".col-sort");
+    if (!show || !sort) continue;
+    try {
+      const saved = JSON.parse(localStorage.getItem(key) ?? "{}");
+      if (hasOption(show, saved.show)) show.value = saved.show;
+      if (hasOption(sort, saved.sort)) sort.value = saved.sort;
+    } catch {}
+    const save = () => {
+      try { localStorage.setItem(key, JSON.stringify({ show: show.value, sort: sort.value })); } catch {}
+      applyColumn(col);
+    };
+    show.addEventListener("change", save);
+    sort.addEventListener("change", save);
+    col.querySelector(".col-reset")?.addEventListener("click", () => { show.value = ""; save(); });
+    applyColumn(col);
+  }
 
   // Phone: the stage tabs follow the column on screen, and tapping one swipes to it.
   const board = document.getElementById("board")!;

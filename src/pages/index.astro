@@ -1,15 +1,23 @@
 ---
 import Ticket from "../components/Ticket.astro";
 import App from "../layouts/App.astro";
-import { all, first } from "../lib/db";
+import { all, first, run } from "../lib/db";
 import { listOpps } from "../lib/opps";
 import { getSettings } from "../lib/settings";
-import { addDays, fmtWhen, today } from "../lib/util";
+import { addDays, fmtWhen, nowIso, today } from "../lib/util";
+
+// "Mark all as seen" on the New leads section.
+if (Astro.request.method === "POST") {
+  const form = await Astro.request.formData();
+  if (form.get("_action") === "seen-all") await run("UPDATE opportunities SET seen_at = ? WHERE seen_at IS NULL", nowIso());
+  return Astro.redirect("/", 303);
+}
 
 const now = today();
 const OPEN = "o.stage NOT IN ('done', 'lost')";
-const [settings, replies, drafts, deadlines, followUps, counts] = await Promise.all([
+const [settings, unseen, replies, drafts, deadlines, followUps, counts] = await Promise.all([
   getSettings(),
+  listOpps("o.seen_at IS NULL AND o.stage NOT IN ('done', 'lost')", [], "o.created_at DESC", 200),
   listOpps("o.stage = 'replied'", [], "o.updated_at ASC", 50),
   all<{ id: string; opportunity_id: string; subject: string | null; created_at: string; title: string }>(
     `SELECT a.id, a.opportunity_id, a.subject, a.created_at, o.title FROM activities a
@@ -26,7 +34,7 @@ const [settings, replies, drafts, deadlines, followUps, counts] = await Promise.
     `SELECT SUM(stage NOT IN ('done', 'lost', 'booked')) AS open, SUM(stage = 'new') AS fresh, SUM(stage = 'booked') AS booked FROM opportunities`,
   ),
 ]);
-const nothingDue = replies.length + drafts.length + deadlines.length + followUps.length === 0;
+const nothingDue = unseen.length + replies.length + drafts.length + deadlines.length + followUps.length === 0;
 const hasLeads = (counts?.open ?? 0) + (counts?.booked ?? 0) > 0;
 const dateLine = new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", weekday: "long", month: "long", day: "numeric" }).format(new Date());
 ---
@@ -53,6 +61,19 @@ const dateLine = new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York"
         <a href="/pipeline#new"><b>{counts?.fresh ?? 0}</b><span>New to review</span></a>
         <a href="/pipeline#booked"><b>{counts?.booked ?? 0}</b><span>Booked</span></a>
       </div>
+    )
+  }
+
+  {
+    unseen.length > 0 && (
+      <section class="section">
+        <h2 class="fresh">New leads, not opened yet <span class="count">{unseen.length}</span></h2>
+        <div class="stack">{unseen.slice(0, 50).map((opp) => <Ticket opp={opp} />)}</div>
+        <form method="post" class="row">
+          {unseen.length > 50 && <a class="btn" href="/pipeline">See all {unseen.length} on the pipeline</a>}
+          <button class="btn" name="_action" value="seen-all">Mark all as seen</button>
+        </form>
+      </section>
     )
   }
 

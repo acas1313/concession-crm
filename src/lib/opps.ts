@@ -34,6 +34,8 @@ export interface Opp {
   source_url: string | null;
   created_at: string;
   updated_at: string;
+  /** When an owner first opened the lead. Empty = new, not looked at yet. */
+  seen_at: string | null;
   // Joined:
   company_name: string | null;
   owner_name: string | null;
