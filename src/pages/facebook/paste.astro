@@ -21,7 +21,7 @@ let aiNote = "";
 let flags: string[] = [];
 let v: Record<string, string> = { community_id: Astro.url.searchParams.get("community") ?? "" };
 
-// From "Posts to check": start from what Google showed. The owner adds the rest from the post itself.
+// From "Posts to check": start from what the search showed. The owner adds the rest from the post itself.
 const foundParam = Astro.url.searchParams.get("found");
 if (Astro.request.method === "GET" && foundParam) {
   const f = await getFoundPost(foundParam);
@@ -58,6 +58,7 @@ if (Astro.request.method === "POST") {
         facts.summary,
         facts.date_text && !facts.start_date ? `Date as written (no year given): ${facts.date_text}` : null,
         facts.deadline_text && !facts.application_deadline ? `Deadline as written: ${facts.deadline_text}` : null,
+        facts.links?.length ? `Links in the post: ${facts.links.join(" ")}` : null,
         `From a Facebook ${where.kind === "event" ? "event" : "post"}${community ? ` in ${community.name}` : ""}, pasted ${today()}.`,
       ].filter(Boolean);
       v = {
@@ -77,6 +78,7 @@ if (Astro.request.method === "POST") {
         vendor_fee: facts.vendor_fee ? String(facts.vendor_fee) : "",
         application_url: facts.application_url ?? "",
         application_deadline: facts.application_deadline ?? "",
+        website: facts.website ?? "",
         notes: notes.join("\n"),
         company_facebook: where.kind === "page" || where.kind === "page_post" ? (where.home ?? "") : "",
       };
@@ -92,10 +94,10 @@ if (Astro.request.method === "POST") {
         source_id: fbSourceId(url) ?? undefined,
         source_url: normalizeUrl(url) ?? community?.url,
         company: v.company
-          ? { name: v.company, segment: v.segment, facebook: v.company_facebook, ...(hasEvent ? {} : { city: v.city, state: v.state }) }
+          ? { name: v.company, segment: v.segment, facebook: v.company_facebook, website: v.website, ...(hasEvent ? {} : { city: v.city, state: v.state }) }
           : undefined,
         contacts: [{ name: v.contact_name, role: v.contact_role, email: v.contact_email, phone: v.contact_phone }],
-        event: hasEvent ? { name: v.event, start_date: v.start_date, end_date: v.end_date, venue: v.venue, city: v.city, state: v.state } : undefined,
+        event: hasEvent ? { name: v.event, start_date: v.start_date, end_date: v.end_date, venue: v.venue, city: v.city, state: v.state, website: v.company ? undefined : v.website } : undefined,
         opportunity: {
           title: v.event || undefined,
           segment: v.segment,
@@ -149,7 +151,7 @@ const segment = v.segment ?? "other";
       <form method="post" class="form">
         <input type="hidden" name="_action" value="read" />
         <input type="hidden" name="found_id" value={v.found_id ?? ""} />
-        {v.found_id && <p class="hint">This is only what Google showed. Open the post and paste its full text over it for a better read.</p>}
+        {v.found_id && <p class="hint">This is only what the search showed. Open the post and paste its full text over it for a better read.</p>}
         <div class="card form">
           <label class="field">
             <span>The post's text</span>
@@ -222,7 +224,9 @@ const segment = v.segment ?? "other";
             <label class="field"><span>Vendor fee ($)</span><input type="text" name="vendor_fee" value={v.vendor_fee} inputmode="decimal" /></label>
             <label class="field"><span>Apply by</span><input type="date" name="application_deadline" value={v.application_deadline} /></label>
           </div>
+          <label class="field"><span>Organizer's website</span><input type="text" name="website" value={v.website} inputmode="url" autocapitalize="none" /></label>
           <label class="field"><span>Vendor application link</span><input type="text" name="application_url" value={v.application_url} inputmode="url" autocapitalize="none" /></label>
+          <p class="hint">With a website, the next research run (Settings → Refine leads) reads it for emails, contacts and vendor details.</p>
           <label class="field"><span>Notes</span><textarea name="notes" rows="4">{v.notes}</textarea></label>
         </div>
 

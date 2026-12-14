@@ -9,7 +9,7 @@ import { TERRITORIES } from "../../lib/constants";
 import { batch, stmt } from "../../lib/db";
 import {
   addCommunities, communityUrl, countFoundPosts, FB_CATEGORIES, FB_CATEGORY_IDS, FB_STATUSES, FB_STATUS_IDS, fbCategoryLabel, fbStatusLabel, getCommunity,
-  getFoundPost, GROUP_SEARCHES, groupSearchUrl, listCommunities, listFoundPosts, POST_SEARCHES, PROMO_IDS, PROMO_RULES, RECENT_POSTS_FILTER_VALUE, recentPostsUrl,
+  fbArea, FB_AREAS, getFoundPost, groupSearchesFor, groupSearchUrl, listCommunities, listFoundPosts, postSearchesFor, PROMO_IDS, PROMO_RULES, RECENT_POSTS_FILTER_VALUE, recentPostsUrl,
 } from "../../lib/facebook";
 import { activity } from "../../lib/opps";
 import { listUsers } from "../../lib/users";
@@ -103,6 +103,13 @@ if (Astro.request.method === "POST") {
 if (Astro.url.searchParams.get("added")) flash = "Added to the board.";
 
 const filter = Astro.url.searchParams.get("status") ?? "";
+const area = fbArea(Astro.url.searchParams.get("area"));
+const areaHref = (id: string) => {
+  const q = new URLSearchParams();
+  if (filter) q.set("status", filter);
+  if (id !== "local") q.set("area", id);
+  return `/facebook${q.size ? `?${q}` : ""}#search`;
+};
 const [rows, users, found, foundCount] = await Promise.all([listCommunities(), listUsers(), listFoundPosts(), countFoundPosts()]);
 const shown = FB_STATUS_IDS.includes(filter) ? rows.filter((r) => r.membership_status === filter) : rows.filter((r) => r.membership_status !== "declined");
 const counts = Object.fromEntries(FB_STATUSES.map((s) => [s.id, rows.filter((r) => r.membership_status === s.id).length]));
@@ -129,7 +136,7 @@ const stale = (d: string | null) => !d || d < new Date(Date.now() - 7 * 86_400_0
   {found.length > 0 && (
     <section class="section" id="found">
       <h2 class="fresh">Posts to check <span class="count">{foundCount}</span></h2>
-      <p class="hint">Group posts the weekly search found. Open one; if it's worth it, Paste it fills the form from what Google showed, and you add the rest from the post.</p>
+      <p class="hint">Group posts the weekly search found. Open one; if it's worth it, Paste it fills the form from what the search showed, and you add the rest from the post.</p>
       <div class="stack">
         {found.map((f) => (
           <div class="card found">
@@ -160,19 +167,21 @@ const stale = (d: string | null) => !d || d < new Date(Date.now() - 7 * 86_400_0
     </section>
   )}
 
-  <section class="section">
-    <h2>Find groups to join</h2>
-    <p class="hint">Opens Facebook's group search. Join the useful ones, then add them below.</p>
+  <section class="section" id="search">
+    <h2>Search Facebook</h2>
+    <p class="hint">Pick an area. Each button opens Facebook's own search in your app or browser, signed in as you.</p>
+    <nav class="chips" aria-label="Area">
+      {FB_AREAS.map((a) => <a class="fbpill" href={areaHref(a.id)} aria-current={area.id === a.id ? "page" : undefined}>{a.label}</a>)}
+    </nav>
+    <h3 class="sub">Groups to join: {area.label}</h3>
+    <p class="hint">Join the useful ones, then add them below.</p>
     <div class="chips">
-      {GROUP_SEARCHES.map((q) => <a class="fbpill" href={groupSearchUrl(q)} target="_blank" rel="noopener noreferrer">{q}</a>)}
+      {groupSearchesFor(area.id).map((q) => <a class="fbpill" href={groupSearchUrl(q)} target="_blank" rel="noopener noreferrer">{q}</a>)}
     </div>
-  </section>
-
-  <section class="section">
-    <h2>Recent posts asking for vendors</h2>
-    <p class="hint">Opens Facebook's post search, newest first. Group posts show up only for groups you've joined.</p>
+    <h3 class="sub">Recent posts asking for vendors: {area.label}</h3>
+    <p class="hint">Newest first. Group posts show up only for groups you've joined.</p>
     <div class="chips">
-      {POST_SEARCHES.map((q) => <a class="fbpill" href={recentPostsUrl(q)} target="_blank" rel="noopener noreferrer">{q}</a>)}
+      {postSearchesFor(area.id).map((q) => <a class="fbpill" href={recentPostsUrl(q)} target="_blank" rel="noopener noreferrer">{q}</a>)}
     </div>
     <form class="row search-own" action="https://www.facebook.com/search/posts/" method="get" target="_blank">
       <input type="hidden" name="filters" value={RECENT_POSTS_FILTER_VALUE} />
@@ -265,7 +274,7 @@ const stale = (d: string | null) => !d || d < new Date(Date.now() - 7 * 86_400_0
               <label class="field"><span>Posting rules</span><textarea name="posting_rules" rows="2" placeholder="e.g. vendor posts on Fridays only">{c.posting_rules ?? ""}</textarea></label>
               <label class="field"><span>Admin to contact</span><input type="text" name="admin_contact" value={c.admin_contact ?? ""} /></label>
               <label class="field"><span>Notes</span><textarea name="notes" rows="2">{c.notes ?? ""}</textarea></label>
-              {c.kind === "page" && <p class="hint">Set a public Page to <b>Watching</b> and the scraper's weekly Pages job reads its new posts.</p>}
+              {c.kind === "page" && <p class="hint">Set a public Page to <b>Watching</b> and the scraper's weekly search looks for its new vendor calls and events.</p>}
               <div class="row">
                 <button class="btn small primary" type="submit">Save</button>
               </div>
@@ -303,6 +312,7 @@ const stale = (d: string | null) => !d || d < new Date(Date.now() - 7 * 86_400_0
     text-decoration: none; white-space: nowrap; flex-shrink: 0;
   }
   .fbpill:hover { background: var(--sunk); }
+  h3.sub { font-size: 0.95rem; margin: 18px 0 4px; }
   .fbpill[aria-current="page"] { background: var(--raspberry); color: var(--on-strong); }
   .fbpill .count { opacity: 0.75; font-weight: 500; }
   .chips .fbpill { white-space: normal; }

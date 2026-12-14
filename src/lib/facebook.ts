@@ -24,7 +24,7 @@ export const FB_STATUSES = [
   { id: "to_find", label: "To join", hint: "Found, nobody has asked to join yet" },
   { id: "requested", label: "Requested", hint: "Asked to join, waiting on an admin" },
   { id: "joined", label: "Joined", hint: "In the group" },
-  { id: "watching", label: "Watching", hint: "Public Page the scraper reads each week" },
+  { id: "watching", label: "Watching", hint: "Public Page the scraper searches for each week" },
   { id: "declined", label: "Declined", hint: "Turned down or not worth it" },
 ] as const;
 export const FB_STATUS_IDS = FB_STATUSES.map((s) => s.id) as readonly string[];
@@ -38,25 +38,53 @@ export const PROMO_RULES = [
 ] as const;
 export const PROMO_IDS = PROMO_RULES.map((p) => p.id) as readonly string[];
 
-/** Searches owners run inside their own Facebook app or browser. */
-export const GROUP_SEARCHES = [
-  "NJ vendors wanted",
-  "New Jersey food trucks",
-  "Central Jersey vendors",
-  "Middlesex County events",
-  "NJ wedding planning",
-  "NYC EDM",
-  "NJ Rave Family",
-  "NJ breweries",
+/**
+ * Searches owners run inside their own Facebook app or browser, by area. Facebook's search box takes plain
+ * words (no OR), so each place gets its own one-tap search. Same areas as the scraper's fb-search rotation.
+ */
+export const FB_AREAS = [
+  { id: "local", label: "Local", places: ["New Brunswick", "Central Jersey", "Middlesex County", "Somerset County", "Monmouth County", "Edison NJ"] },
+  { id: "nj", label: "New Jersey", places: ["NJ", "South Jersey", "North Jersey", "Jersey Shore"] },
+  { id: "nyc", label: "NYC", places: ["NYC", "Brooklyn", "Queens", "Bronx", "Staten Island"] },
+  { id: "li", label: "Long Island", places: ["Long Island", "Nassau County", "Suffolk County"] },
+  { id: "pa", label: "PA", places: ["Philadelphia", "Bucks County", "Lehigh Valley", "Montgomery County PA"] },
+  { id: "ct", label: "CT", places: ["Connecticut", "Stamford", "New Haven", "Hartford"] },
+  { id: "de", label: "DE", places: ["Delaware", "Wilmington DE"] },
+  { id: "fl", label: "Florida", places: ["Florida", "Miami", "Orlando", "Tampa", "Fort Lauderdale", "Jacksonville"] },
+  { id: "edm", label: "EDM festivals (national)", places: [] },
+] as const;
+export type FbAreaId = (typeof FB_AREAS)[number]["id"];
+export const fbArea = (id: string | null | undefined) => FB_AREAS.find((a) => a.id === id) ?? FB_AREAS[0];
+
+/** Every community near home, not just one crowd. */
+const LOCAL_COMMUNITY_SEARCHES = [
+  "Diwali New Brunswick", "Indian events Central Jersey", "Hispanic festival New Jersey", "Puerto Rican festival NJ",
+  "Juneteenth New Brunswick", "Caribbean festival NJ", "Lunar New Year Edison", "Filipino events NJ", "Pride Central Jersey",
+  "Italian feast NJ", "church festival Middlesex County", "PTA Central Jersey", "Rutgers events", "NJ Rave Family",
+  "NJ wedding planning", "NJ breweries",
 ];
-export const POST_SEARCHES = [
-  "looking for a food truck NJ",
-  "food vendors wanted New Jersey",
-  "need food trucks for event NJ",
-  "seeking food vendors NJ 2026",
-  "late night food truck wedding NJ",
-  "rave food vendor NYC NJ",
-];
+
+export function groupSearchesFor(id: string | null | undefined): string[] {
+  const area = fbArea(id);
+  if (area.id === "edm") {
+    return ["EDM festival vendors", "festival food vendors", "rave vendors", "music festival vendors", "festival concessions", "EDM events"];
+  }
+  const [first, ...rest] = area.places;
+  const out = [`${first} vendors`, `${first} food trucks`, `${first} events`, ...rest.map((p) => `${p} vendors`)];
+  return area.id === "local" ? [...out, ...LOCAL_COMMUNITY_SEARCHES] : out;
+}
+
+export function postSearchesFor(id: string | null | undefined): string[] {
+  const area = fbArea(id);
+  if (area.id === "edm") {
+    return ["EDM festival food vendors wanted", "music festival food vendor application", "rave food vendors", "festival vendors wanted",
+      "food vendors needed festival"];
+  }
+  const [first, ...rest] = area.places;
+  const out = [`looking for a food truck ${first}`, `food vendors wanted ${first}`, `vendors wanted ${first}`,
+    `need food trucks for event ${first}`, ...rest.map((p) => `food truck ${p}`)];
+  return area.id === "local" ? [...out, "late night food truck wedding NJ"] : out;
+}
 
 /** Facebook's own "Recent posts" filter, as its search page writes it. */
 const RECENT_POSTS_FILTER = btoa(JSON.stringify({ "recent_posts:0": JSON.stringify({ name: "recent_posts", args: "" }) }));
@@ -85,7 +113,11 @@ export function classifyFbUrl(raw: string | null | undefined): FbUrl {
   if (!(host === "facebook.com" || host.endsWith(".facebook.com") || host === "fb.com" || host === "www.fb.com")) return { kind: "other" };
   const parts = u.pathname.split("/").filter(Boolean);
   const q = u.searchParams;
-  if (parts[0] === "events" && /^\d+$/.test(parts[1] ?? "")) return { kind: "event", id: parts[1] };
+  if (parts[0] === "events") {
+    // /events/<id>/ or /events/<place>/<event-name>/<id>/
+    const id = [...parts.slice(1)].reverse().find((x) => /^\d{6,}$/.test(x)) ?? (/^\d+$/.test(parts[1] ?? "") ? parts[1] : undefined);
+    if (id) return { kind: "event", id };
+  }
   if (parts[0] === "groups" && parts[1]) {
     const home = `https://www.facebook.com/groups/${parts[1]}/`;
     if (parts[3] && (parts[2] === "posts" || parts[2] === "permalink")) return { kind: "group_post", id: parts[3], home };
@@ -143,13 +175,46 @@ export function scamFlags(text: string): string[] {
 
 const EMAIL_RE = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
 const PHONE_RE = /(?<!\d)(?:\+?1[\s.-]?)?\(?([2-9]\d{2})\)?[\s.-]?(\d{3})[\s.-]?(\d{4})(?!\d)/g;
-const URL_RE = /https?:\/\/[^\s<>"')]+/gi;
-const STATES: Record<string, string> = {
-  "new jersey": "NJ", nj: "NJ", "n.j.": "NJ", "new york": "NY", ny: "NY", nyc: "NY", pennsylvania: "PA", pa: "PA",
-  connecticut: "CT", ct: "CT", delaware: "DE", de: "DE", maryland: "MD", md: "MD",
+const URL_RE = /(?:https?:\/\/|(?<![@\w.])www\.)[^\s<>"'()[\]]+|(?<![@\w.\-/])[a-z0-9][a-z0-9-]{1,62}(?:\.[a-z0-9-]{2,62})*\.(?:com|org|net|us|gov|edu|info|events|fest|co|io|nyc|biz|ee|me|ly|ai|bio|app|page|site|live|tv|link)(?:\/[^\s<>"'()[\]]*)?/gi;
+const SOCIAL_HOST = /(^|\.)(facebook\.com|fb\.me|fb\.com|fb\.watch|instagram\.com|tiktok\.com|x\.com|twitter\.com|youtube\.com|youtu\.be|threads\.net|google\.com|goo\.gl|wa\.me|whatsapp\.com|messenger\.com)$/i;
+const LINK_HUB = /(^|\.)(linktr\.ee|linkin\.bio|beacons\.ai|lnk\.bio|bio\.link|tap\.bio)$/i;
+const FORM_LINK = /docs\.google\.com\/forms|forms\.gle\/|jotform\.com|typeform\.com|forms\.office\.com|cognitoforms\.com|formstack\.com|zeffy\.com/i;
+const LISTING_HOST = /(^|\.)(eventeny\.com|eventbrite\.com|festivalnet\.com|zapplication\.org)$/i;
+
+export interface PostLink { url: string; kind: "site" | "form" | "listing" | "hub"; }
+
+/** Links written in a post, social sites left out: the organizer's own site, a form, a listing (Eventeny) or a Linktree. */
+export function postLinks(text: string): PostLink[] {
+  const out: PostLink[] = [];
+  for (const m of text.matchAll(URL_RE)) {
+    let raw = m[0].replace(/[.,;:!?)'"…]+$/, "");
+    if (!/^https?:/i.test(raw)) raw = `https://${raw}`;
+    let host = "";
+    try { host = new URL(raw).hostname.toLowerCase().replace(/^www\./, ""); } catch { continue; }
+    if (!host.includes(".") || SOCIAL_HOST.test(host) || out.some((l) => l.url === raw)) continue;
+    const kind = FORM_LINK.test(raw) ? "form" : LINK_HUB.test(host) ? "hub" : LISTING_HOST.test(host) ? "listing" : "site";
+    out.push({ url: raw, kind });
+  }
+  return out.slice(0, 8);
+}
+const US_STATES: Record<string, string> = {
+  alabama: "AL", alaska: "AK", arizona: "AZ", arkansas: "AR", california: "CA", colorado: "CO", connecticut: "CT", delaware: "DE",
+  florida: "FL", georgia: "GA", hawaii: "HI", idaho: "ID", illinois: "IL", indiana: "IN", iowa: "IA", kansas: "KS", kentucky: "KY",
+  louisiana: "LA", maine: "ME", maryland: "MD", massachusetts: "MA", michigan: "MI", minnesota: "MN", mississippi: "MS",
+  missouri: "MO", montana: "MT", nebraska: "NE", nevada: "NV", "new hampshire": "NH", "new jersey": "NJ", "new mexico": "NM",
+  "new york": "NY", "north carolina": "NC", "north dakota": "ND", ohio: "OH", oklahoma: "OK", oregon: "OR", pennsylvania: "PA",
+  "rhode island": "RI", "south carolina": "SC", "south dakota": "SD", tennessee: "TN", texas: "TX", utah: "UT", vermont: "VT",
+  virginia: "VA", washington: "WA", "west virginia": "WV", wisconsin: "WI", wyoming: "WY", "district of columbia": "DC",
 };
-const CITY_STATE_RE = /\b([A-Z][a-zA-Z.'-]+(?:\s+[A-Z][a-zA-Z.'-]+){0,3}),?\s+(NJ|NY|PA|CT|DE|MD|New Jersey|New York|Pennsylvania|Connecticut|Delaware|Maryland)\b/;
-const STATE_RE = /\b(NJ|N\.J\.|New Jersey|NYC|New York|PA|Pennsylvania|CT|Connecticut|DE|Delaware)\b/;
+const US_CODES = new Set(Object.values(US_STATES));
+/** Region codes count in any case ("nj"); other states only written out or as a capital code ("FL", never "in"). */
+const STATES: Record<string, string> = {
+  ...US_STATES, nj: "NJ", "n.j.": "NJ", ny: "NY", nyc: "NY", pa: "PA", ct: "CT", de: "DE", md: "MD", fl: "FL",
+};
+const stateOf = (s: string): string | undefined => STATES[s.toLowerCase()] ?? (s.length === 2 && s === s.toUpperCase() && US_CODES.has(s) ? s : undefined);
+const STATE_NAMES = Object.keys(US_STATES).sort((a, b) => b.length - a.length).map((n) => n.replace(/\b[a-z]/g, (c) => c.toUpperCase())).join("|");
+const CITY_STATE_RE = new RegExp(`\\b([A-Z][a-zA-Z.'-]+(?:\\s+[A-Z][a-zA-Z.'-]+){0,3}),?\\s+(${[...US_CODES].join("|")}|${STATE_NAMES})\\b`);
+const STATE_RE = /\b(NJ|N\.J\.|New Jersey|NYC|New York|PA|Pennsylvania|CT|Connecticut|DE|Delaware|FL|Florida)\b/;
 const NOT_CITY = /^(?:in|at|the|and|for|of|central|south|north|jersey|all|every|our|this|near)$/i;
 const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
 const DATE_RE = /\b(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\.?\s+(\d{1,2})(?:st|nd|rd|th)?(?:\s*[-–]\s*(\d{1,2})(?:st|nd|rd|th)?)?,?\s+((?:19|20)\d{2})\b/i;
@@ -176,6 +241,10 @@ export interface PostFacts {
   application_deadline?: string;
   deadline_text?: string;
   summary?: string;
+  /** The organizer's own website, when the post links it. */
+  website?: string;
+  /** Every non-social link in the post (site, form, Eventeny, Linktree). */
+  links?: string[];
 }
 
 const pad = (n: number) => String(n).padStart(2, "0");
@@ -191,8 +260,12 @@ export function readPost(text: string): PostFacts {
   if (email) out.email = email;
   const phone = [...text.matchAll(PHONE_RE)][0];
   if (phone) out.phone = `(${phone[1]}) ${phone[2]}-${phone[3]}`;
-  const url = [...text.matchAll(URL_RE)].map((m) => m[0].replace(/[.,;:!?]+$/, "")).find((u) => !/facebook\.com|fb\.me|fb\.com/i.test(u));
-  if (url && /apply|vendor|application|form|register|signup|sign-up|forms\.gle|jotform|eventeny|typeform/i.test(url)) out.application_url = url;
+  const links = postLinks(text);
+  if (links.length) out.links = links.map((l) => l.url);
+  const apply = links.find((l) => l.kind === "form" || l.kind === "listing") ?? links.find((l) => l.kind === "site" && /apply|vendor|application|register|signup|sign-up/i.test(l.url));
+  if (apply) out.application_url = apply.url;
+  const site = links.find((l) => l.kind === "site");
+  if (site) out.website = site.url;
 
   const cs = text.match(CITY_STATE_RE);
   if (cs) {
@@ -201,8 +274,8 @@ export function readPost(text: string): PostFacts {
     const cut = words.map((w) => NOT_CITY.test(w)).lastIndexOf(true);
     words = words.slice(cut + 1);
     const city = words.join(" ");
-    if (city && !words.some((w) => STATES[w.toLowerCase()]) && !STATES[city.toLowerCase()]) out.city = city;
-    out.state = STATES[cs[2]!.toLowerCase()];
+    if (city && !words.some((w) => stateOf(w)) && !stateOf(city)) out.city = city;
+    out.state = stateOf(cs[2]!);
   } else {
     const st = text.match(STATE_RE);
     if (st) out.state = STATES[st[1]!.toLowerCase()];
@@ -256,7 +329,7 @@ export function checkAgainstPost(ai: PostFacts, post: string): PostFacts {
     email: ai.email && post.toLowerCase().includes(ai.email.toLowerCase()) ? normalizeEmail(ai.email) ?? undefined : undefined,
     phone: ai.phone && ai.phone.replace(/\D/g, "").length >= 10 && digits.includes(ai.phone.replace(/\D/g, "").slice(-10)) ? ai.phone : undefined,
     vendor_fee: ai.vendor_fee && ai.vendor_fee > 0 && post.replace(/,/g, "").includes(String(ai.vendor_fee)) ? ai.vendor_fee : undefined,
-    application_url: ai.application_url && post.includes(ai.application_url.replace(/\/$/, "")) ? ai.application_url : undefined,
+    application_url: ai.application_url && post.includes(ai.application_url.replace(/\/$/, "").replace(/^https?:\/\/(www\.)?/, "")) ? ai.application_url : undefined,
     start_date: yearWritten(ai.start_date),
     end_date: yearWritten(ai.end_date),
     application_deadline: yearWritten(ai.application_deadline),
@@ -335,7 +408,7 @@ export async function addCommunities(
       continue;
     }
     existing.add(where.url);
-    // A group found by search has a name only if Google showed one. Otherwise its address stands in.
+    // A group found by search has a name only if the search showed one. Otherwise its address stands in.
     const name = str(item.name, 200) ?? where.url.replace(/^https:\/\/www\.facebook\.com\//, "").replace(/\/$/, "");
     const category = FB_CATEGORY_IDS.includes(String(item.category)) ? String(item.category) : "vendor_calls";
     statements.push(

@@ -15,7 +15,7 @@ Content-Type: application/json
 }
 ```
 
-- `source`: a short, stable name for where the records came from (`google-maps`, `eventeny`, `edmtrain`, `festival-sites`, `facebook-search`, `facebook-pages`, `linkedin-search`, `linkedin-pages`, `mediadock-tiktok`, `tiktok-competitor`, `tiktok-discovery`; Facebook is covered in `docs/FACEBOOK.md`, LinkedIn in `docs/LINKEDIN.md`, TikTok in `docs/TIKTOK.md`). It is shown to the owners and is part of how duplicates are matched, so use the same name every run. `manual`, `linkedin-manual` and `tiktok-manual` (Quick-Paste on the LinkedIn and TikTok pages) are reserved for the app's own screens.
+- `source`: a short, stable name for where the records came from (`google-maps`, `eventeny`, `edmtrain`, `festival-sites`, `facebook-search`, `linkedin-search`, `linkedin-pages`, `mediadock-tiktok`, `tiktok-competitor`, `tiktok-discovery`; Facebook is covered in `docs/FACEBOOK.md`, LinkedIn in `docs/LINKEDIN.md`, TikTok in `docs/TIKTOK.md`). It is shown to the owners and is part of how duplicates are matched, so use the same name every run. `manual`, `linkedin-manual` and `tiktok-manual` (Quick-Paste on the LinkedIn and TikTok pages) are reserved for the app's own screens.
 - `records`: up to **200** per request. Send more in further requests.
 - Local testing: `http://localhost:4330/api/import` with the `IMPORT_TOKEN` from `.env`.
 
