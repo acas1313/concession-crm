@@ -157,7 +157,7 @@ export async function importRecords(sourceRaw: string, records: unknown[], optio
       const companySourceId = str(company.source_id, 200) ?? (event ? null : recordSourceId);
       const nameMatch = key ? companyByName.get(`${key}|${state ?? ""}`) : undefined;
       companyId = (domain ? companyByDomain.get(domain) : undefined) ?? (companySourceId ? companyBySource.get(`${source}|${companySourceId}`) : undefined) ?? nameMatch ?? null;
-      const fields = [website, str(company.phone, 40), str(company.address, 300), str(company.city, 120), state, lat, lng, normalizeUrl(company.instagram), normalizeUrl(company.facebook), companyPageUrl(company.linkedin)] as const;
+      const fields = [website, str(company.phone, 40), str(company.address, 300), str(company.city, 120), state, lat, lng, normalizeUrl(company.instagram), normalizeUrl(company.facebook), companyPageUrl(company.linkedin), normalizeUrl(company.tiktok)] as const;
       if (companyId) {
         const known = companyInfo.get(companyId);
         // A domain is only filled in if no other company already has it.
@@ -167,9 +167,9 @@ export async function importRecords(sourceRaw: string, records: unknown[], optio
             `UPDATE companies SET website = COALESCE(website, ?), domain = COALESCE(domain, ?), phone = COALESCE(phone, ?),
                address = COALESCE(address, ?), city = COALESCE(city, ?), state = COALESCE(state, ?), lat = COALESCE(lat, ?),
                lng = COALESCE(lng, ?), instagram = COALESCE(instagram, ?), facebook = COALESCE(facebook, ?), linkedin = COALESCE(linkedin, ?),
-               segment = CASE WHEN segment = 'other' AND ? IS NOT NULL THEN ? ELSE segment END,
+               tiktok = COALESCE(tiktok, ?), segment = CASE WHEN segment = 'other' AND ? IS NOT NULL THEN ? ELSE segment END,
                source_url = COALESCE(source_url, ?), updated_at = ? WHERE id = ?`,
-            website, fillDomain, fields[1], fields[2], fields[3], state, lat, lng, fields[7], fields[8], fields[9], segment, segment, sourceUrl, now, companyId,
+            website, fillDomain, fields[1], fields[2], fields[3], state, lat, lng, fields[7], fields[8], fields[9], fields[10], segment, segment, sourceUrl, now, companyId,
           ),
         );
         if (fillDomain) companyByDomain.set(fillDomain, companyId);
@@ -182,10 +182,10 @@ export async function importRecords(sourceRaw: string, records: unknown[], optio
         companyId = newId();
         pending.push(
           stmt(
-            `INSERT INTO companies (id, name, name_key, website, domain, segment, phone, address, city, state, lat, lng, instagram, facebook, linkedin,
+            `INSERT INTO companies (id, name, name_key, website, domain, segment, phone, address, city, state, lat, lng, instagram, facebook, linkedin, tiktok,
                source, source_id, source_url, retrieved_at, verification, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-            companyId, companyName, key, website, domain, segment ?? "other", fields[1], fields[2], fields[3], state, lat, lng, fields[7], fields[8], fields[9],
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            companyId, companyName, key, website, domain, segment ?? "other", fields[1], fields[2], fields[3], state, lat, lng, fields[7], fields[8], fields[9], fields[10],
             source, companySourceId, sourceUrl, retrievedAt, verification, now, now,
           ),
         );

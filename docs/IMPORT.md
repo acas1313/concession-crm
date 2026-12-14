@@ -42,6 +42,7 @@ A record is one lead: a business, optionally an event it runs, and whoever to co
     "lng": -74.6268,
     "instagram": "https://instagram.com/pinehollowfarm",
     "facebook": "https://facebook.com/pinehollowfarm",
+    "tiktok": "https://www.tiktok.com/@pinehollowfarm",
     "linkedin": "https://www.linkedin.com/company/pine-hollow-farm/",
     "source_id": "ChIJ-google-place-id"
   },
@@ -103,7 +104,7 @@ A record is one lead: a business, optionally an event it runs, and whoever to co
 
 **Matching, so re-running a scrape never creates duplicates**
 
-- Company: by its own website domain (`www.` and paths ignored), then by `source` + company `source_id`, then by name + state (punctuation, case and `LLC`/`Inc` ignored). Links to shared sites (Facebook, Instagram, Eventbrite, Linktree and the like) are not treated as a company's domain.
+- Company: by its own website domain (`www.` and paths ignored), then by `source` + company `source_id`, then by name + state (punctuation, case and `LLC`/`Inc` ignored). Links to shared sites (Facebook, Instagram, TikTok, Eventbrite, Linktree and the like) are not treated as a company's domain.
 - Contact: by email, then by name within the same company.
 - Event: by `source` + `source_id`, then by name + start date.
 - Lead: one per event, or one per company when there is no event.
