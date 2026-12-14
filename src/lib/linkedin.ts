@@ -28,8 +28,14 @@ export type LiGeo = { id: string; label: string; search: string };
 
 /** Local (around the home base, e.g. "New Brunswick, NJ" -> "New Brunswick") first, then the target areas. */
 export function geosWithLocal(homeLabel: string | null | undefined): LiGeo[] {
-  const city = (homeLabel ?? "").split(",")[0]!.trim();
-  return city ? [{ id: "Local", label: `Local (${city})`, search: city }, ...LI_GEOS] : [...LI_GEOS];
+  const [cityPart, statePart] = (homeLabel ?? "").split(",");
+  const city = (cityPart ?? "").trim();
+  // With the state spelled out, so "New Brunswick" finds New Jersey and not the Canadian province.
+  const code = (statePart ?? "").trim().toUpperCase();
+  const name = Object.entries(STATE_NAMES).find(([, c]) => c === code)?.[0];
+  const state = name ? name.replace(/\b[a-z]/g, (ch) => ch.toUpperCase()) : "";
+  const search = state ? `${city}, ${state}` : city;
+  return city ? [{ id: "Local", label: `Local (${city})`, search }, ...LI_GEOS] : [...LI_GEOS];
 }
 
 /** Every title to look for on a lead of this segment, best market first. Segments the plan doesn't cover use the cross-market titles. */
