@@ -32,6 +32,18 @@ application, fees, power and water rules, and expected crowd size or venue capac
 - Google lookups go through SerpApi (`SERPAPI_KEY`). The job checks the plan's remaining searches
   first, keeps 10 spare, and researches the best-graded leads first.
 
+## Decision-makers on LinkedIn
+
+**Settings → Refine leads → Find decision-makers** starts the same job with `scope=linkedin`. For each
+lead whose company hasn't been checked yet (leads with no named person first), it searches public
+search engines (Brave, or Google's JSON API, with SerpApi as a fallback) for the company's LinkedIn
+page and for people there with the titles that fit the lead's kind (`src/lib/linkedin-titles.json`),
+then looks for emails on the company's own site (contact, team, staff, events, catering, vendors,
+press pages) and in public search results (press releases, permits, directories). Emails are only
+ever ones printed on a public page: never built from a name pattern. No paid data services. The company is marked checked (`linkedin_checked_at`) so
+the next run moves on; the lead's own "refined" date is left alone. It never signs in to LinkedIn.
+See `docs/LINKEDIN.md`.
+
 ## Connecting the button to GitHub (one time)
 
 The button needs a GitHub token that can start that one job and nothing else:
@@ -50,4 +62,5 @@ The job's own secrets (`CRM_IMPORT_URL`, `CRM_IMPORT_TOKEN`, `CF_ACCESS_CLIENT_I
 ## Running it by hand
 
 From the scraper folder: `.venv/bin/concession-scraper refine --scope new` (or `--scope all`,
-`--limit N`, `--max-searches N`, `--dry-run` to print findings without sending them).
+`--limit N`, `--max-searches N`, `--dry-run` to print findings without sending them). LinkedIn:
+`.venv/bin/concession-scraper li-refine` (same `--limit`, `--max-searches`, `--dry-run`).

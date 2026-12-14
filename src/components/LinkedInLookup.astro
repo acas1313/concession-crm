@@ -1,0 +1,67 @@
+---
+/**
+ * One-tap LinkedIn searches for a lead or company, built from its segment's job titles
+ * (src/lib/linkedin-titles.json). They open in the owner's own browser; nothing signs in for them.
+ */
+import { leadLookup, priorityLabel } from "../lib/linkedin";
+
+interface Props {
+  companyId?: string | null;
+  companyName: string;
+  segment: string | null | undefined;
+  state?: string | null;
+  city?: string | null;
+  companyLinkedin?: string | null;
+}
+const { companyId, companyName, segment, state, city, companyLinkedin } = Astro.props;
+const look = leadLookup(companyName, segment, state, city);
+const prio = priorityLabel(look.priority);
+---
+
+<section class="li-look" aria-label="Find decision-makers on LinkedIn">
+  <p class="li-title">
+    Find decision-makers on LinkedIn
+    {prio && <span class="chip">{prio} priority</span>}
+  </p>
+  <p class="li-titles">Looking for: {look.titles.slice(0, 5).join(" · ")}</p>
+  <div class="li-buttons">
+    <a class="li-btn primary" href={look.people} target="_blank" rel="noopener noreferrer">People at {companyName}</a>
+    <a class="li-btn" href={look.vendorPeople} target="_blank" rel="noopener noreferrer">Vendor approvers</a>
+    {
+      companyLinkedin ? (
+        <a class="li-btn" href={companyLinkedin} target="_blank" rel="noopener noreferrer">Company page</a>
+      ) : (
+        <a class="li-btn" href={look.company} target="_blank" rel="noopener noreferrer">Find company page</a>
+      )
+    }
+    <a class="li-btn" href={look.posts} target="_blank" rel="noopener noreferrer">Recent posts</a>
+  </div>
+  <p class="li-more">
+    Not signed in to LinkedIn? Search through Google:{" "}
+    <a href={look.xrayPeople} target="_blank" rel="noopener noreferrer">people</a>{" · "}
+    <a href={look.xrayCompany} target="_blank" rel="noopener noreferrer">company page</a>.{" "}
+    Found someone? <a href={`/linkedin/paste${companyId ? `?company=${companyId}` : ""}`}>Paste their profile</a>.
+  </p>
+</section>
+
+<style>
+  .li-look {
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-left: 4px solid #0a66c2;
+    border-radius: var(--radius);
+    box-shadow: var(--shadow);
+    padding: 14px;
+    margin: 0 0 12px;
+  }
+  .li-title { margin: 0 0 4px; font-family: var(--display); font-weight: 700; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .li-titles { margin: 0 0 10px; color: var(--muted); font-size: 14px; }
+  .li-buttons { display: flex; flex-wrap: wrap; gap: 8px; }
+  .li-btn {
+    display: inline-flex; align-items: center; min-height: 42px; padding: 8px 14px; border-radius: 999px;
+    background: var(--sunk); color: var(--ink); font-weight: 600; font-size: 14.5px; text-decoration: none;
+  }
+  .li-btn.primary { background: #0a66c2; color: #fff; }
+  .li-btn:hover { filter: brightness(1.06); text-decoration: none; }
+  .li-more { margin: 10px 0 0; color: var(--muted); font-size: 13.5px; }
+</style>

@@ -1,0 +1,219 @@
+---
+/**
+ * LinkedIn board: saved searches for the job titles that approve food vendors, by place, the
+ * title list for each kind of lead, posts the weekly search found, and the way into Quick-Paste.
+ * The CRM never logs in to LinkedIn. Owners search from their own browser; the board builds the links.
+ */
+import App from "../../layouts/App.astro";
+import { batch, all, stmt } from "../../lib/db";
+import {
+  authorityFor, countLiFoundPosts, CROSS_MARKET_TITLES, geosWithLocal, getLiFoundPost, LINKEDIN_TITLES, listLiFoundPosts, peopleSearchUrl, POST_SEARCHES,
+  postSearchUrl, priorityLabel, titleGeoSearch, xrayUrl,
+} from "../../lib/linkedin";
+import { activity } from "../../lib/opps";
+import { getSettings } from "../../lib/settings";
+import { fmtDate, nowIso } from "../../lib/util";
+
+const user = Astro.locals.user;
+let flash = "";
+
+if (Astro.request.method === "POST") {
+  const form = await Astro.request.formData();
+  const action = form.get("_action");
+  if (action === "dismiss") {
+    const found = await getLiFoundPost(String(form.get("found_id") ?? ""));
+    if (found) {
+      await batch([
+        stmt("UPDATE li_found_posts SET status = 'dismissed', updated_at = ? WHERE id = ?", nowIso(), found.id),
+        activity({ userId: user.id, kind: "edit", subject: `LinkedIn board: dismissed post "${found.title ?? found.url}"` }),
+      ]);
+    }
+    return Astro.redirect("/linkedin#found", 303);
+  }
+  if (action === "dismiss-all") {
+    const n = await countLiFoundPosts();
+    await batch([
+      stmt("UPDATE li_found_posts SET status = 'dismissed', updated_at = ? WHERE status = 'new'", nowIso()),
+      activity({ userId: user.id, kind: "edit", subject: `LinkedIn board: dismissed all ${n} posts to check` }),
+    ]);
+    return Astro.redirect("/linkedin#found", 303);
+  }
+  if (action === "classify") {
+    // Contacts saved before authority existed: apply the fixed title rules. Owner-set values are never touched.
+    const rows = await all<{ id: string; role: string | null; name: string | null; email: string | null }>(
+      "SELECT id, role, name, email FROM contacts WHERE authority = 'unknown'",
+    );
+    const changes = rows.map((r) => ({ id: r.id, a: authorityFor(r.role, { name: r.name, email: r.email }) })).filter((r) => r.a !== "unknown");
+    await batch([
+      ...changes.map((c) => stmt("UPDATE contacts SET authority = ?, updated_at = ? WHERE id = ? AND authority = 'unknown'", c.a, nowIso(), c.id)),
+      activity({ userId: user.id, kind: "edit", subject: `LinkedIn board: sorted ${changes.length} existing contacts by who approves vendors` }),
+    ]);
+    return Astro.redirect(`/linkedin?sorted=${changes.length}`, 303);
+  }
+}
+const sorted = Astro.url.searchParams.get("sorted");
+if (sorted !== null) flash = `${sorted} contacts sorted by who approves vendors. The rest have no job title the rules know.`;
+
+const LI_GEOS = geosWithLocal((await getSettings()).home.label);
+const geoId = Astro.url.searchParams.get("geo") ?? LI_GEOS[0]!.id;
+const geo = LI_GEOS.find((g) => g.id === geoId) ?? LI_GEOS[0]!;
+const [found, foundCount, unsorted] = await Promise.all([
+  listLiFoundPosts(),
+  countLiFoundPosts(),
+  all<{ n: number }>("SELECT COUNT(*) AS n FROM contacts WHERE authority = 'unknown' AND (role IS NOT NULL OR (name IS NULL AND email IS NOT NULL))"),
+]);
+const unsortedCount = unsorted[0]?.n ?? 0;
+const q = (t: string) => (/\s/.test(t) ? `"${t}"` : t);
+const marketSearch = (titles: string[]) => peopleSearchUrl(`(${titles.map(q).join(" OR ")}) AND "${geo.search}"`);
+const EDM_TITLES = ["Festival Director", "Festival Producer", "Festival Founder", "Food & Beverage Director"];
+const edmSearch = peopleSearchUrl(`(${EDM_TITLES.map(q).join(" OR ")}) AND (EDM OR "electronic music" OR "music festival")`);
+const edmXray = xrayUrl(`site:linkedin.com/in (${EDM_TITLES.map(q).join(" OR ")}) ("EDM" OR "electronic music" OR "music festival")`);
+---
+
+<App title="LinkedIn" nav="linkedin">
+  <header class="head">
+    <div class="titles">
+      <h1>LinkedIn</h1>
+      <p class="sub">Find the people who approve food vendors, in one tap, and paste good profiles and posts straight into the pipeline.</p>
+    </div>
+  </header>
+
+  {flash && <p class="flash">{flash}</p>}
+
+  <a class="card paste" href="/linkedin/paste">
+    <span class="t">Paste a LinkedIn profile or post</span>
+    <span class="s">Found a festival director or a "vendors wanted" post? Copy the text and link, paste it here, check the fields, add it to the pipeline.</span>
+  </a>
+
+  {found.length > 0 && (
+    <section class="section" id="found">
+      <h2 class="fresh">Posts to check <span class="count">{foundCount}</span></h2>
+      <p class="hint">Public posts the weekly search found. Google only shows a snippet, so who's asking isn't known yet. Open one; if it's worth it, Paste it.</p>
+      <div class="stack">
+        {found.map((f) => (
+          <div class="card found">
+            <a class="t" href={f.url} target="_blank" rel="noopener noreferrer">{f.title ?? "LinkedIn post"}</a>
+            {f.snippet && <p class="s">{f.snippet}</p>}
+            <div class="row meta">
+              {f.author && <span class="chip">{f.author}</span>}
+              {(f.city || f.state) && <span class="chip">{[f.city, f.state].filter(Boolean).join(", ")}</span>}
+              {f.start_date && <span class="chip soon">{fmtDate(f.start_date)}</span>}
+              <span class="chip">Found {fmtDate(f.found_at.slice(0, 10))}</span>
+            </div>
+            <div class="row actions">
+              <a class="btn small" href={f.url} target="_blank" rel="noopener noreferrer">Open</a>
+              <a class="btn small primary" href={`/linkedin/paste?found=${f.id}`}>Paste it</a>
+              <form method="post">
+                <input type="hidden" name="_action" value="dismiss" />
+                <input type="hidden" name="found_id" value={f.id} />
+                <button class="btn small" type="submit">Not useful</button>
+              </form>
+            </div>
+          </div>
+        ))}
+      </div>
+      {foundCount > found.length && <p class="hint">Showing the newest {found.length} of {foundCount}.</p>}
+      <form method="post" onsubmit="return confirm('Dismiss every post on this list?')">
+        <input type="hidden" name="_action" value="dismiss-all" />
+        <button class="btn small linkish" type="submit">Dismiss all</button>
+      </form>
+    </section>
+  )}
+
+  <section class="section" id="titles">
+    <h2>People who approve vendors, by place</h2>
+    <p class="hint">The 12 titles closest to food-vendor decisions. Tap a place to open LinkedIn's people search for that title there.</p>
+    <div class="stack">
+      {CROSS_MARKET_TITLES.map((t) => (
+        <div class="card titlerow">
+          <span class="t">{t}</span>
+          <div class="chips">
+            {LI_GEOS.map((g) => <a class="lipill" href={titleGeoSearch(t, g.search)} target="_blank" rel="noopener noreferrer" title={`${t} in ${g.label}`}>{g.id}</a>)}
+          </div>
+        </div>
+      ))}
+      <div class="card titlerow edm">
+        <span class="t">Major EDM festivals, nationwide <span class="s">(Electric Forest, EDC, Ultra, Lost Lands, Bonnaroo…)</span></span>
+        <div class="chips">
+          <a class="lipill" href={edmSearch} target="_blank" rel="noopener noreferrer">LinkedIn</a>
+          <a class="lipill" href={edmXray} target="_blank" rel="noopener noreferrer">Google</a>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="section" id="markets">
+    <h2>Who to look for, by kind of lead</h2>
+    <nav class="chips geo" aria-label="Place">
+      {LI_GEOS.map((g) => <a class="lipill" href={`/linkedin?geo=${g.id}#markets`} aria-current={g.id === geo.id ? "page" : undefined}>{g.label}</a>)}
+    </nav>
+    <p class="hint">Every kind of lead, each with its own titles. Each lead's page has these buttons already filled in with its company; here they search {geo.id === "Local" ? `around ${geo.search}` : `all of ${geo.label}`}.</p>
+    <div class="list">
+      {LINKEDIN_TITLES.markets.map((m) => (
+        <a class="rowlink" href={marketSearch(m.titles)} target="_blank" rel="noopener noreferrer">
+          <span>
+            <span class="t">{m.market}</span> <span class:list={["chip", { hot: m.priority === "very_high", go: m.priority === "high" }]}>{priorityLabel(m.priority)}</span>
+            <br />
+            <span class="s">{m.titles.join(" · ")}</span>
+          </span>
+        </a>
+      ))}
+    </div>
+  </section>
+
+  <section class="section">
+    <h2>Recent posts asking for vendors</h2>
+    <p class="hint">Opens LinkedIn's post search, newest first.</p>
+    <div class="chips">
+      {POST_SEARCHES.map((s) => <a class="lipill" href={postSearchUrl(s)} target="_blank" rel="noopener noreferrer">{s.replace(/"/g, "")}</a>)}
+    </div>
+  </section>
+
+  {unsortedCount > 0 && (
+    <section class="section">
+      <h2>Sort existing contacts</h2>
+      <div class="card form">
+        <p><b>{unsortedCount}</b> contacts have a job title (or are a general inbox) but no "approves vendors" label yet.</p>
+        <p class="hint">Applies the fixed title rules once. Labels you set yourself are never changed.</p>
+        <form method="post">
+          <input type="hidden" name="_action" value="classify" />
+          <button class="btn" type="submit">Sort them now</button>
+        </form>
+      </div>
+    </section>
+  )}
+
+  <section class="section">
+    <h2>House rules</h2>
+    <p class="hint">
+      Search and message from your own account, by hand. The CRM and the scraper never log in to LinkedIn, never connect,
+      message or post for you. Emails are only saved when a company lists them publicly; a missing email stays empty, never guessed
+      from a name. "Approves vendors" comes from the job title by fixed rules: change it on the company page when you know better.
+    </p>
+  </section>
+</App>
+
+<style>
+  .paste { display: grid; gap: 4px; text-decoration: none; color: inherit; border: 2px solid #0a66c2; margin-bottom: 8px; }
+  .paste .t { font-weight: 700; font-size: 17px; color: #0a66c2; }
+  .paste .s, .hint { color: var(--muted); font-size: 14px; }
+  .hint { margin-bottom: 10px; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+  .chips.geo { margin-bottom: 10px; }
+  .lipill {
+    display: inline-flex; align-items: center; min-height: 38px; padding: 6px 12px; border-radius: 999px;
+    background: var(--sunk); color: var(--ink); font-size: 14px; font-weight: 600; text-decoration: none;
+  }
+  .lipill:hover { background: #0a66c2; color: #fff; text-decoration: none; }
+  .lipill[aria-current="page"] { background: #0a66c2; color: #fff; }
+  .titlerow { display: grid; gap: 8px; }
+  .titlerow .t { font-weight: 700; }
+  .titlerow .s { color: var(--muted); font-weight: 400; font-size: 13.5px; }
+  @media (min-width: 900px) {
+    .titlerow { grid-template-columns: 240px 1fr; align-items: center; }
+  }
+  .found { display: grid; gap: 7px; }
+  .found .t { font-weight: 700; overflow-wrap: anywhere; }
+  .found .s { color: var(--muted); font-size: 14px; overflow-wrap: anywhere; }
+  .found .meta, .found .actions { gap: 6px; flex-wrap: wrap; }
+</style>

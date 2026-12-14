@@ -1,0 +1,58 @@
+{
+  "about": "Who to look for on LinkedIn for each kind of lead, and which job titles approve food vendors. The CRM's one-tap buttons use this file, and the scraper fetches it from GET /api/linkedin/titles so both stay in step. Edit here only.",
+  "markets": [
+    { "market": "Music festivals", "segment": "festival", "titles": ["Festival Director", "Vendor Coordinator", "Festival Producer"], "priority": "very_high" },
+    { "market": "Event promotion companies", "segment": "promoter", "titles": ["Event Promoter", "Event Producer", "Director of Events"], "priority": "very_high" },
+    { "market": "Nightclubs & music venues", "segment": "venue", "titles": ["Venue Manager", "General Manager", "Operations Director"], "priority": "very_high" },
+    { "market": "Event production companies", "segment": "promoter", "titles": ["Event Director", "Production Manager", "Event Coordinator"], "priority": "very_high" },
+    { "market": "Farms & agritourism", "segment": "farm", "titles": ["Farm Owner", "Events Manager", "Farm Manager"], "priority": "high" },
+    { "market": "Wedding venues", "segment": "wedding", "titles": ["Wedding Coordinator", "Venue Director", "Event Sales Manager"], "priority": "high" },
+    { "market": "Private event companies", "segment": "private", "titles": ["Event Planner", "Catering Coordinator"], "priority": "high" },
+    { "market": "Breweries & wineries", "segment": "brewery", "titles": ["Owner", "Taproom Manager", "Events Manager"], "priority": "high" },
+    { "market": "Universities & colleges", "segment": "school", "titles": ["Student Activities Director", "Campus Events Coordinator"], "priority": "high" },
+    { "market": "Municipal events", "segment": "municipal", "titles": ["Recreation Director", "Special Events Coordinator"], "priority": "high" },
+    { "market": "Elementary & high schools", "segment": "school", "titles": ["PTA President", "Activities Coordinator"], "priority": "medium" },
+    { "market": "Restaurants & hospitality", "segment": "restaurant", "titles": ["Owner", "General Manager", "Hospitality Director"], "priority": "medium" },
+    { "market": "Sports & entertainment venues", "segment": "sports", "titles": ["Concessions Manager", "Event Operations Manager"], "priority": "medium" }
+  ],
+  "cross_market_titles": [
+    "Food & Beverage Director",
+    "Food Vendor Coordinator",
+    "Concessions Director",
+    "Festival Operations Manager",
+    "Artist & Event Promoter",
+    "Experiential Events Manager",
+    "Special Events Director",
+    "Event Partnerships Manager",
+    "Vendor Relations Manager",
+    "Event Programming Director",
+    "Festival Founder",
+    "Hospitality Operations Director"
+  ],
+  "vendor_titles": ["Food Vendor Coordinator", "Concessions Director", "Food & Beverage Director", "Vendor Relations Manager"],
+  "authority": {
+    "approver": [
+      "Food Vendor Coordinator", "Vendor Coordinator", "Vendor Relations Manager", "Concessions Director", "Concessions Manager",
+      "Food & Beverage Director", "Festival Director", "Festival Founder", "Farm Owner", "Owner", "Recreation Director",
+      "Special Events Director", "Event Director", "Director of Events", "Venue Director"
+    ],
+    "influencer": [
+      "Festival Producer", "Festival Operations Manager", "Event Producer", "Event Promoter", "Artist & Event Promoter",
+      "Experiential Events Manager", "Event Partnerships Manager", "Event Programming Director", "Production Manager",
+      "General Manager", "Operations Director", "Hospitality Director", "Hospitality Operations Director", "Taproom Manager",
+      "Events Manager", "Wedding Coordinator", "Event Sales Manager", "Event Planner", "Catering Coordinator",
+      "Student Activities Director", "Campus Events Coordinator", "Special Events Coordinator", "Event Operations Manager",
+      "Venue Manager", "Farm Manager"
+    ],
+    "general": ["Event Coordinator", "Activities Coordinator", "PTA President"]
+  },
+  "geos": [
+    { "id": "FL", "label": "Florida", "search": "Florida" },
+    { "id": "NJ", "label": "New Jersey", "search": "New Jersey" },
+    { "id": "NYC", "label": "New York City", "search": "New York City" },
+    { "id": "LI", "label": "Long Island", "search": "Long Island" },
+    { "id": "PA", "label": "Pennsylvania", "search": "Pennsylvania" },
+    { "id": "CT", "label": "Connecticut", "search": "Connecticut" },
+    { "id": "DE", "label": "Delaware", "search": "Delaware" }
+  ]
+}

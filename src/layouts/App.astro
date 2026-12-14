@@ -5,7 +5,7 @@ import "../styles/global.css";
 interface Props {
   title: string;
   /** Which nav item is lit. */
-  nav?: "today" | "pipeline" | "calendar" | "directory" | "add" | "settings" | "facebook";
+  nav?: "today" | "pipeline" | "calendar" | "directory" | "add" | "settings" | "facebook" | "linkedin";
   /** Full-width page (the pipeline board). */
   wide?: boolean;
 }
@@ -57,6 +57,10 @@ const cur = (id: string) => (nav === id ? "page" : undefined);
       <a class="item" href="/facebook" aria-current={cur("facebook")}>
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 8h3V4h-3a4 4 0 0 0-4 4v3H7v4h3v6h4v-6h3l1-4h-4V8a0 0 0 0 1 0 0z"></path></svg>
         Facebook
+      </a>
+      <a class="item" href="/linkedin" aria-current={cur("linkedin")}>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4h16v16H4zM8 10v6M8 7.5v.01M12 16v-6M12 13c0-2 1.2-3 2.5-3S17 11 17 13v3"></path></svg>
+        LinkedIn
       </a>
       <span class="spacer"></span>
       <a class="item" href="/settings" aria-current={cur("settings")}>

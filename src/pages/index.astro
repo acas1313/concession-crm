@@ -4,6 +4,7 @@ import App from "../layouts/App.astro";
 import { all, first, run } from "../lib/db";
 import { listOpps } from "../lib/opps";
 import { countFoundPosts } from "../lib/facebook";
+import { countLiFoundPosts } from "../lib/linkedin";
 import { getSettings } from "../lib/settings";
 import { addDays, fmtWhen, nowIso, today } from "../lib/util";
 
@@ -16,7 +17,7 @@ if (Astro.request.method === "POST") {
 
 const now = today();
 const OPEN = "o.stage NOT IN ('done', 'lost')";
-const [settings, unseen, replies, drafts, deadlines, followUps, counts, fbPosts] = await Promise.all([
+const [settings, unseen, replies, drafts, deadlines, followUps, counts, fbPosts, liPosts] = await Promise.all([
   getSettings(),
   listOpps("o.seen_at IS NULL AND o.stage NOT IN ('done', 'lost')", [], "o.created_at DESC", 200),
   listOpps("o.stage = 'replied'", [], "o.updated_at ASC", 50),
@@ -35,6 +36,7 @@ const [settings, unseen, replies, drafts, deadlines, followUps, counts, fbPosts]
     `SELECT SUM(stage NOT IN ('done', 'lost', 'booked')) AS open, SUM(stage = 'new') AS fresh, SUM(stage = 'booked') AS booked FROM opportunities`,
   ),
   countFoundPosts(),
+  countLiFoundPosts(),
 ]);
 const nothingDue = unseen.length + replies.length + drafts.length + deadlines.length + followUps.length === 0;
 const hasLeads = (counts?.open ?? 0) + (counts?.booked ?? 0) > 0;
@@ -60,6 +62,13 @@ const dateLine = new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York"
       <a class="rowlink fb-note" href="/facebook#found">
       <span><span class="t">{fbPosts} Facebook {fbPosts === 1 ? "post" : "posts"} to check</span><br /><span class="s">Group posts asking for vendors, found by the weekly search</span></span>
     </a>
+    </div>
+  )}
+  {liPosts > 0 && (
+    <div class="list fb-link">
+      <a class="rowlink fb-note" href="/linkedin#found">
+        <span><span class="t">{liPosts} LinkedIn {liPosts === 1 ? "post" : "posts"} to check</span><br /><span class="s">Public posts about vendors and events, found by the weekly search</span></span>
+      </a>
     </div>
   )}
 

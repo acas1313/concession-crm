@@ -40,6 +40,7 @@ export const TERRITORIES = [
   { id: "local", label: "Local" },
   { id: "regional", label: "Regional" },
   { id: "extended", label: "Extended" },
+  { id: "florida", label: "Florida" },
   { id: "national", label: "National" },
 ] as const;
 export const territoryLabel = (id: string | null | undefined) => TERRITORIES.find((t) => t.id === id)?.label ?? null;
@@ -98,4 +99,15 @@ export const KIND_LABELS: Record<string, string> = {
   stage: "Stage",
   edit: "Edit",
   import: "Import",
+  linkedin_note: "LinkedIn note",
 };
+
+/** Whether a contact approves food vendors. Worked out from the job title by fixed rules (src/lib/linkedin.ts). */
+export const AUTHORITIES = [
+  { id: "approver", label: "Approves vendors", short: "Approver" },
+  { id: "influencer", label: "Influences bookings", short: "Influencer" },
+  { id: "general", label: "General contact", short: "General" },
+  { id: "unknown", label: "Not known", short: "Unknown" },
+] as const;
+export const AUTHORITY_IDS = AUTHORITIES.map((a) => a.id) as readonly string[];
+export const authorityLabel = (id: string | null | undefined) => AUTHORITIES.find((a) => a.id === id)?.label ?? "Not known";

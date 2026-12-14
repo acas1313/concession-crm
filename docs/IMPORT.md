@@ -15,7 +15,7 @@ Content-Type: application/json
 }
 ```
 
-- `source`: a short, stable name for where the records came from (`google-maps`, `eventeny`, `edmtrain`, `festival-sites`, `facebook-search`; Facebook is covered in `docs/FACEBOOK.md`). It is shown to the owners and is part of how duplicates are matched, so use the same name every run. `manual` is reserved.
+- `source`: a short, stable name for where the records came from (`google-maps`, `eventeny`, `edmtrain`, `festival-sites`, `facebook-search`, `linkedin-search`, `linkedin-pages`; Facebook is covered in `docs/FACEBOOK.md`, LinkedIn in `docs/LINKEDIN.md`). It is shown to the owners and is part of how duplicates are matched, so use the same name every run. `manual` and `linkedin-manual` (Quick-Paste on the LinkedIn page) are reserved.
 - `records`: up to **200** per request. Send more in further requests.
 - Local testing: `http://localhost:4330/api/import` with the `IMPORT_TOKEN` from `.env`.
 
@@ -42,11 +42,13 @@ A record is one lead: a business, optionally an event it runs, and whoever to co
     "lng": -74.6268,
     "instagram": "https://instagram.com/pinehollowfarm",
     "facebook": "https://facebook.com/pinehollowfarm",
+    "linkedin": "https://www.linkedin.com/company/pine-hollow-farm/",
     "source_id": "ChIJ-google-place-id"
   },
 
   "contacts": [
-    { "name": "Dana Whitlock", "role": "Events manager", "email": "dana@pinehollowfarm.com", "phone": "(732) 555-0143" }
+    { "name": "Dana Whitlock", "role": "Events manager", "email": "dana@pinehollowfarm.com", "phone": "(732) 555-0143",
+      "linkedin": "https://www.linkedin.com/in/dana-whitlock/", "authority": "approver" }
   ],
 
   "event": {
@@ -88,6 +90,9 @@ A record is one lead: a business, optionally an event it runs, and whoever to co
 | Dates | `YYYY-MM-DD` (an ISO timestamp is fine; `M/D/YYYY` is accepted). An unreadable date is stored as unknown. |
 | `lat`, `lng` | Decimal degrees. Send them when you have them: distance from home base and the area (Local, Regional, Extended, National) are worked out from them. |
 | `contacts[].email` | Only publicly listed business addresses. Invalid addresses are dropped. |
+| `company.linkedin` | A public LinkedIn company page (`linkedin.com/company/…`, `/school/…` or `/showcase/…`). Cleaned to its plain address; anything else is dropped. |
+| `contacts[].linkedin` | A public LinkedIn profile (`linkedin.com/in/…`). Cleaned to its plain address. A person is matched by email, then by this profile, then by name at the same company. A contact needs at least a name, email, phone or profile. |
+| `contacts[].authority` | `approver` (approves vendors), `influencer`, `general` or `unknown`. Leave it out and the CRM works it out from `role` with the same title list the LinkedIn page uses (`src/lib/linkedin-titles.json`). Fills `unknown` only; an owner's choice is kept. |
 | `attendance`, `vendor_fee` | Numbers. |
 
 ### The one rule that matters most

@@ -1,5 +1,6 @@
 /**
- * GET /api/refine/queue?scope=new|all&limit=N — leads for the scraper to research.
+ * GET /api/refine/queue?scope=new|all|linkedin&limit=N — leads for the scraper to research.
+ * "linkedin": leads whose company hasn't been looked up on LinkedIn yet (li-refine).
  *   Authorization: Bearer <IMPORT_TOKEN>
  * Returns nothing while the pause switch is on.
  */
@@ -13,7 +14,8 @@ const json = (body: unknown, status = 200) => Response.json(body, { status, head
 export const GET: APIRoute = async ({ request, url }) => {
   if (!(await hasImportToken(request))) return json({ error: "unauthorized" }, 401);
   if ((await getSettings()).paused) return json({ paused: true, leads: [] });
-  const scope = url.searchParams.get("scope") === "all" ? "all" : "new";
+  const asked = url.searchParams.get("scope");
+  const scope = asked === "all" || asked === "linkedin" ? asked : "new";
   const limit = Math.min(Math.max(Number(url.searchParams.get("limit")) || 500, 1), 1000);
   return json({ paused: false, scope, leads: await refineQueue(scope, limit) });
 };
