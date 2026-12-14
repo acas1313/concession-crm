@@ -15,7 +15,7 @@ Content-Type: application/json
 }
 ```
 
-- `source`: a short, stable name for where the records came from (`google-maps`, `eventeny`, `edmtrain`, `festival-sites`). It is shown to the owners and is part of how duplicates are matched, so use the same name every run. `manual` is reserved.
+- `source`: a short, stable name for where the records came from (`google-maps`, `eventeny`, `edmtrain`, `festival-sites`, `facebook-search`, `facebook-pages`; Facebook is covered in `docs/FACEBOOK.md`). It is shown to the owners and is part of how duplicates are matched, so use the same name every run. `manual` is reserved.
 - `records`: up to **200** per request. Send more in further requests.
 - Local testing: `http://localhost:4330/api/import` with the `IMPORT_TOKEN` from `.env`.
 
@@ -127,6 +127,7 @@ A record is one lead: a business, optionally an event it runs, and whoever to co
 
 ## Good behaviour for a scraper
 
+- Check the pause switch first: `GET /api/status` (same token) answers `{ "paused": true }` when owners have paused everything.
 - Use a site's official API or feed when it has one. Don't bypass logins, CAPTCHAs or rate limits.
 - Send each record once per run; re-sending is harmless but pointless.
 - Keep the `IMPORT_TOKEN` in an environment variable, never in code or a repository.

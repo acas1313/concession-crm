@@ -1,0 +1,326 @@
+---
+/**
+ * Facebook board: one-tap searches that open in the owner's own Facebook, the shared list of
+ * groups to join and public Pages to watch, and the way into Quick-Paste.
+ * The CRM never logs in to Facebook. Owners browse; the board keeps track.
+ */
+import App from "../../layouts/App.astro";
+import { TERRITORIES } from "../../lib/constants";
+import { batch, stmt } from "../../lib/db";
+import {
+  addCommunities, communityUrl, countFoundPosts, FB_CATEGORIES, FB_CATEGORY_IDS, FB_STATUSES, FB_STATUS_IDS, fbCategoryLabel, fbStatusLabel, getCommunity,
+  getFoundPost, GROUP_SEARCHES, groupSearchUrl, listCommunities, listFoundPosts, POST_SEARCHES, PROMO_IDS, PROMO_RULES, RECENT_POSTS_FILTER_VALUE, recentPostsUrl,
+} from "../../lib/facebook";
+import { activity } from "../../lib/opps";
+import { listUsers } from "../../lib/users";
+import { fmtDate, nowIso, relDay, str, text, today } from "../../lib/util";
+
+const user = Astro.locals.user;
+let error = "";
+let flash = "";
+
+if (Astro.request.method === "POST") {
+  const form = await Astro.request.formData();
+  const action = form.get("_action");
+  if (action === "dismiss" || action === "dismiss-all") {
+    const found = action === "dismiss" ? await getFoundPost(String(form.get("found_id") ?? "")) : null;
+    if (action === "dismiss" && found) {
+      await batch([
+        stmt("UPDATE fb_found_posts SET status = 'dismissed', updated_at = ? WHERE id = ?", nowIso(), found.id),
+        activity({ userId: user.id, kind: "edit", subject: `Facebook board: dismissed post "${found.title ?? found.url}"` }),
+      ]);
+    } else if (action === "dismiss-all") {
+      const n = await countFoundPosts();
+      await batch([
+        stmt("UPDATE fb_found_posts SET status = 'dismissed', updated_at = ? WHERE status = 'new'", nowIso()),
+        activity({ userId: user.id, kind: "edit", subject: `Facebook board: dismissed all ${n} posts to check` }),
+      ]);
+    }
+    return Astro.redirect("/facebook#found", 303);
+  } else if (action === "add") {
+    const where = communityUrl(form.get("url"));
+    const name = str(form.get("name"), 200);
+    if (!where) error = "That isn't a Facebook group or Page address. Copy it from the group's or Page's own screen.";
+    else if (!name) error = "Give it a name.";
+    else {
+      const r = await addCommunities([{ name, url: where.url, category: form.get("category"), notes: form.get("notes") }], "manual", user.id);
+      if (r.known) error = "That one is already on the board.";
+      else return Astro.redirect(`/facebook?added=1#list`, 303);
+    }
+  } else {
+    const c = await getCommunity(String(form.get("id") ?? ""));
+    if (c) {
+      const now = nowIso();
+      if (action === "checked") {
+        await batch([
+          stmt("UPDATE fb_communities SET last_checked_at = ?, updated_at = ? WHERE id = ?", today(), now, c.id),
+          activity({ userId: user.id, kind: "edit", subject: `Facebook board: checked "${c.name}"` }),
+        ]);
+      } else if (action === "status") {
+        const s = String(form.get("membership_status"));
+        if (FB_STATUS_IDS.includes(s) && s !== c.membership_status) {
+          await batch([
+            stmt("UPDATE fb_communities SET membership_status = ?, updated_at = ? WHERE id = ?", s, now, c.id),
+            activity({ userId: user.id, kind: "edit", subject: `Facebook board: "${c.name}" → ${fbStatusLabel(s)}` }),
+          ]);
+        }
+      } else if (action === "save") {
+        const status = String(form.get("membership_status"));
+        const category = String(form.get("category"));
+        const territory = String(form.get("territory"));
+        const promo = String(form.get("allow_self_promo"));
+        const owner = str(form.get("owner_id"), 64);
+        const last = str(form.get("last_checked_at"), 10);
+        await batch([
+          stmt(
+            `UPDATE fb_communities SET name = ?, membership_status = ?, category = ?, territory = ?, allow_self_promo = ?, posting_rules = ?,
+               admin_contact = ?, owner_id = ?, last_checked_at = ?, notes = ?, updated_at = ? WHERE id = ?`,
+            str(form.get("name"), 200) ?? c.name,
+            FB_STATUS_IDS.includes(status) ? status : c.membership_status,
+            FB_CATEGORY_IDS.includes(category) ? category : c.category,
+            TERRITORIES.some((t) => t.id === territory) ? territory : null,
+            PROMO_IDS.includes(promo) ? promo : "unknown",
+            text(form.get("posting_rules"), 4000),
+            str(form.get("admin_contact"), 300),
+            owner,
+            last && /^\d{4}-\d{2}-\d{2}$/.test(last) ? last : null,
+            text(form.get("notes"), 4000),
+            now,
+            c.id,
+          ),
+          activity({ userId: user.id, kind: "edit", subject: `Facebook board: edited "${c.name}"` }),
+        ]);
+      } else if (action === "delete") {
+        await batch([
+          stmt("DELETE FROM fb_communities WHERE id = ?", c.id),
+          activity({ userId: user.id, kind: "edit", subject: `Facebook board: removed "${c.name}"`, body: c.url }),
+        ]);
+      }
+      return Astro.redirect(`/facebook?status=${encodeURIComponent(Astro.url.searchParams.get("status") ?? "")}#f${c.id}`, 303);
+    }
+  }
+}
+if (Astro.url.searchParams.get("added")) flash = "Added to the board.";
+
+const filter = Astro.url.searchParams.get("status") ?? "";
+const [rows, users, found, foundCount] = await Promise.all([listCommunities(), listUsers(), listFoundPosts(), countFoundPosts()]);
+const shown = FB_STATUS_IDS.includes(filter) ? rows.filter((r) => r.membership_status === filter) : rows.filter((r) => r.membership_status !== "declined");
+const counts = Object.fromEntries(FB_STATUSES.map((s) => [s.id, rows.filter((r) => r.membership_status === s.id).length]));
+const promoLabel = (id: string | null) => PROMO_RULES.find((p) => p.id === id)?.label ?? "Not known";
+const stale = (d: string | null) => !d || d < new Date(Date.now() - 7 * 86_400_000).toISOString().slice(0, 10);
+---
+
+<App title="Facebook" nav="facebook">
+  <header class="head">
+    <div class="titles">
+      <h1>Facebook</h1>
+      <p class="sub">Search Facebook in one tap, keep one list of groups and Pages, and paste good posts straight into the pipeline.</p>
+    </div>
+  </header>
+
+  {error && <p class="flash bad">{error}</p>}
+  {flash && <p class="flash">{flash}</p>}
+
+  <a class="card paste" href="/facebook/paste">
+    <span class="t">Paste a Facebook post</span>
+    <span class="s">Saw a "looking for food trucks" post? Copy its text and link, paste it here, check the fields, add it to the pipeline.</span>
+  </a>
+
+  {found.length > 0 && (
+    <section class="section" id="found">
+      <h2 class="fresh">Posts to check <span class="count">{foundCount}</span></h2>
+      <p class="hint">Group posts the weekly search found. Open one; if it's worth it, Paste it fills the form from what Google showed, and you add the rest from the post.</p>
+      <div class="stack">
+        {found.map((f) => (
+          <div class="card found">
+            <a class="t" href={f.url} target="_blank" rel="noopener noreferrer">{f.title ?? "Facebook group post"}</a>
+            {f.snippet && <p class="s">{f.snippet}</p>}
+            <div class="row meta">
+              {(f.city || f.state) && <span class="chip">{[f.city, f.state].filter(Boolean).join(", ")}</span>}
+              {f.start_date && <span class="chip soon">{fmtDate(f.start_date)}</span>}
+              <span class="chip">Found {fmtDate(f.found_at.slice(0, 10))}</span>
+            </div>
+            <div class="row actions">
+              <a class="btn small" href={f.url} target="_blank" rel="noopener noreferrer">Open</a>
+              <a class="btn small primary" href={`/facebook/paste?found=${f.id}`}>Paste it</a>
+              <form method="post">
+                <input type="hidden" name="_action" value="dismiss" />
+                <input type="hidden" name="found_id" value={f.id} />
+                <button class="btn small" type="submit">Not useful</button>
+              </form>
+            </div>
+          </div>
+        ))}
+      </div>
+      {foundCount > found.length && <p class="hint">Showing the newest {found.length} of {foundCount}.</p>}
+      <form method="post" onsubmit="return confirm('Dismiss every post on this list?')">
+        <input type="hidden" name="_action" value="dismiss-all" />
+        <button class="btn small linkish" type="submit">Dismiss all</button>
+      </form>
+    </section>
+  )}
+
+  <section class="section">
+    <h2>Find groups to join</h2>
+    <p class="hint">Opens Facebook's group search. Join the useful ones, then add them below.</p>
+    <div class="chips">
+      {GROUP_SEARCHES.map((q) => <a class="fbpill" href={groupSearchUrl(q)} target="_blank" rel="noopener noreferrer">{q}</a>)}
+    </div>
+  </section>
+
+  <section class="section">
+    <h2>Recent posts asking for vendors</h2>
+    <p class="hint">Opens Facebook's post search, newest first. Group posts show up only for groups you've joined.</p>
+    <div class="chips">
+      {POST_SEARCHES.map((q) => <a class="fbpill" href={recentPostsUrl(q)} target="_blank" rel="noopener noreferrer">{q}</a>)}
+    </div>
+    <form class="row search-own" action="https://www.facebook.com/search/posts/" method="get" target="_blank">
+      <input type="hidden" name="filters" value={RECENT_POSTS_FILTER_VALUE} />
+      <input type="search" name="q" placeholder="Your own search, e.g. food truck Edison" aria-label="Search recent Facebook posts" />
+      <button class="btn small" type="submit">Search</button>
+    </form>
+  </section>
+
+  <section class="section" id="list">
+    <h2>Groups &amp; Pages <span class="count">{rows.length}</span></h2>
+    <nav class="filters" aria-label="Filter by status">
+      <a class="fbpill" href="/facebook#list" aria-current={!filter ? "page" : undefined}>All open</a>
+      {FB_STATUSES.map((s) => (
+        <a class="fbpill" href={`/facebook?status=${s.id}#list`} aria-current={filter === s.id ? "page" : undefined} title={s.hint}>
+          {s.label} <span class="count">{counts[s.id]}</span>
+        </a>
+      ))}
+    </nav>
+
+    <details class="fold add" open={Boolean(error)}>
+      <summary>Add a group or Page</summary>
+      <form method="post" class="inner form">
+        <input type="hidden" name="_action" value="add" />
+        <label class="field"><span>Name</span><input type="text" name="name" required autocapitalize="words" /></label>
+        <label class="field"><span>Facebook address</span><input type="text" name="url" required inputmode="url" autocapitalize="none" placeholder="facebook.com/groups/…" /></label>
+        <label class="field"><span>Kind of group</span>
+          <select name="category">{FB_CATEGORIES.map((c) => <option value={c.id}>{c.label}</option>)}</select>
+        </label>
+        <label class="field"><span>Notes</span><textarea name="notes" rows="2"></textarea></label>
+        <button class="btn primary" type="submit">Add</button>
+      </form>
+    </details>
+
+    {shown.length === 0 && <p class="empty">Nothing here yet. Use the group search above, or let the scraper's weekly search add groups it finds.</p>}
+    <div class="stack">
+      {shown.map((c) => (
+        <div class="card fbc" id={`f${c.id}`}>
+          <div class="top">
+            <div class="grow">
+              <a class="t" href={c.url} target="_blank" rel="noopener noreferrer">{c.name}</a>
+              <div class="row meta">
+                <span class:list={["chip", { ok: c.membership_status === "joined" || c.membership_status === "watching", soon: c.membership_status === "requested" }]}>{fbStatusLabel(c.membership_status)}</span>
+                <span class="chip">{c.kind === "page" ? "Page" : "Group"}</span>
+                <span class="chip">{fbCategoryLabel(c.category)}</span>
+                {c.territory && <span class="chip">{TERRITORIES.find((t) => t.id === c.territory)?.label}</span>}
+                {c.allow_self_promo && c.allow_self_promo !== "unknown" && <span class:list={["chip", { go: c.allow_self_promo === "no" }]}>Promo: {promoLabel(c.allow_self_promo)}</span>}
+                {c.source && c.source !== "manual" && <span class="chip new">Found by search</span>}
+              </div>
+            </div>
+            <form method="post">
+              <input type="hidden" name="id" value={c.id} />
+              <input type="hidden" name="_action" value="checked" />
+              <button class="btn small" type="submit" title="Mark that you scrolled it today">Checked today</button>
+            </form>
+          </div>
+          <p class="s">
+            {c.last_checked_at ? <span class:list={{ warn: stale(c.last_checked_at) && c.membership_status === "joined" }}>Last checked {fmtDate(c.last_checked_at)} ({relDay(c.last_checked_at)})</span> : <span class="unknown">Never checked</span>}
+            {c.owner_name && <> · {c.owner_name} keeps an eye on it</>}
+          </p>
+          {c.posting_rules && <p class="s"><b>Rules:</b> {c.posting_rules}</p>}
+          {c.notes && <p class="s pre">{c.notes}</p>}
+          <details class="fold">
+            <summary>Edit</summary>
+            <form method="post" class="inner form">
+              <input type="hidden" name="id" value={c.id} />
+              <input type="hidden" name="_action" value="save" />
+              <label class="field"><span>Name</span><input type="text" name="name" value={c.name} /></label>
+              <div class="grid2 stack-phone">
+                <label class="field"><span>Status</span>
+                  <select name="membership_status">{FB_STATUSES.filter((s) => s.id !== "watching" || c.kind === "page").map((s) => <option value={s.id} selected={s.id === c.membership_status}>{s.label}</option>)}</select>
+                </label>
+                <label class="field"><span>Kind of group</span>
+                  <select name="category">{FB_CATEGORIES.map((x) => <option value={x.id} selected={x.id === c.category}>{x.label}</option>)}</select>
+                </label>
+              </div>
+              <div class="grid2 stack-phone">
+                <label class="field"><span>Area</span>
+                  <select name="territory"><option value="">Not set</option>{TERRITORIES.map((t) => <option value={t.id} selected={t.id === c.territory}>{t.label}</option>)}</select>
+                </label>
+                <label class="field"><span>Self-promotion</span>
+                  <select name="allow_self_promo">{PROMO_RULES.map((p) => <option value={p.id} selected={p.id === (c.allow_self_promo ?? "unknown")}>{p.label}</option>)}</select>
+                </label>
+              </div>
+              <div class="grid2 stack-phone">
+                <label class="field"><span>Who watches it</span>
+                  <select name="owner_id"><option value="">Nobody yet</option>{users.map((u) => <option value={u.id} selected={u.id === c.owner_id}>{u.name}</option>)}</select>
+                </label>
+                <label class="field"><span>Last checked</span><input type="date" name="last_checked_at" value={c.last_checked_at ?? ""} /></label>
+              </div>
+              <label class="field"><span>Posting rules</span><textarea name="posting_rules" rows="2" placeholder="e.g. vendor posts on Fridays only">{c.posting_rules ?? ""}</textarea></label>
+              <label class="field"><span>Admin to contact</span><input type="text" name="admin_contact" value={c.admin_contact ?? ""} /></label>
+              <label class="field"><span>Notes</span><textarea name="notes" rows="2">{c.notes ?? ""}</textarea></label>
+              {c.kind === "page" && <p class="hint">Set a public Page to <b>Watching</b> and the scraper's weekly Pages job reads its new posts.</p>}
+              <div class="row">
+                <button class="btn small primary" type="submit">Save</button>
+              </div>
+            </form>
+            <form method="post" class="inner" onsubmit="return confirm('Remove this from the board?')">
+              <input type="hidden" name="id" value={c.id} />
+              <input type="hidden" name="_action" value="delete" />
+              <button class="btn small danger" type="submit">Remove from board</button>
+            </form>
+          </details>
+        </div>
+      ))}
+    </div>
+  </section>
+
+  <section class="section">
+    <h2>House rules</h2>
+    <p class="hint">
+      Browse and post by hand from your own account. The CRM and the scraper never log in to Facebook, never join groups,
+      post, comment or message anyone for you. Read each group's rules before posting; if a post asks you to pay a vendor
+      fee by Zelle, Venmo or Cash App, treat it as a likely scam.
+    </p>
+  </section>
+</App>
+
+<style>
+  .paste { display: grid; gap: 4px; text-decoration: none; color: inherit; border: 2px solid var(--lime); margin-bottom: 8px; }
+  .paste .t { font-weight: 700; font-size: 17px; color: var(--lime); }
+  .paste .s, .hint { color: var(--muted); font-size: 14px; }
+  .hint { margin-bottom: 10px; }
+  .chips { display: flex; flex-wrap: wrap; gap: 8px; }
+  .fbpill {
+    display: inline-flex; align-items: center; gap: 6px; min-height: 40px; padding: 7px 14px; border-radius: 999px;
+    background: var(--surface); box-shadow: var(--shadow); color: var(--ink); font-size: 14.5px; font-weight: 600;
+    text-decoration: none; white-space: nowrap; flex-shrink: 0;
+  }
+  .fbpill:hover { background: var(--sunk); }
+  .fbpill[aria-current="page"] { background: var(--raspberry); color: var(--on-strong); }
+  .fbpill .count { opacity: 0.75; font-weight: 500; }
+  .chips .fbpill { white-space: normal; }
+  .search-own { margin-top: 12px; gap: 8px; }
+  .search-own input { flex: 1; min-width: 0; }
+
+  .add { margin-bottom: 12px; }
+  .found { display: grid; gap: 7px; }
+  .found .t { font-weight: 700; overflow-wrap: anywhere; }
+  .found .s { color: var(--muted); font-size: 14px; overflow-wrap: anywhere; }
+  .found .meta, .found .actions { gap: 6px; flex-wrap: wrap; }
+  .fbc { display: grid; gap: 7px; }
+  .fbc .top { display: flex; gap: 10px; align-items: flex-start; }
+  .fbc .t { font-weight: 700; overflow-wrap: anywhere; }
+  .fbc .meta { margin-top: 5px; gap: 6px; flex-wrap: wrap; }
+  .fbc .s { color: var(--muted); font-size: 14px; overflow-wrap: anywhere; }
+  .fbc .s b { color: var(--ink); font-weight: 600; }
+  .fbc .pre { white-space: pre-wrap; color: var(--ink); }
+  .fbc details.fold { box-shadow: none; background: var(--sunk); }
+  .fbc details.fold > summary { min-height: 42px; font-size: 14px; }
+</style>

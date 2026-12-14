@@ -29,6 +29,11 @@ export interface ImportOptions {
   userId?: string | null;
   /** Used when a record doesn't say. Scraped data defaults to "unknown" (not checked). */
   verification?: string;
+  /**
+   * An owner entered this record on a screen (Add form, Facebook Quick-Paste): the lead is
+   * theirs, already seen, and not listed as an import run. Always true for source "manual".
+   */
+  handTyped?: boolean;
 }
 
 export interface ImportResult {
@@ -65,6 +70,7 @@ export async function importRecords(sourceRaw: string, records: unknown[], optio
   const now = nowIso();
   const result: ImportResult = { received: records.length, created: 0, updated: 0, failed: 0, errors: [], opportunityIds: [] };
   const defaultVerification = VERIFICATION_IDS.includes(options.verification ?? "") ? (options.verification as string) : "unknown";
+  const handTyped = source === "manual" || options.handTyped === true;
 
   // Everything needed for matching, in four reads. Fine up to tens of thousands of rows.
   const [settings, companies, contacts, events, opportunities] = await Promise.all([
@@ -287,12 +293,12 @@ export async function importRecords(sourceRaw: string, records: unknown[], optio
           `INSERT INTO opportunities (id, company_id, event_id, title, segment, territory, distance_miles, stage, owner_id, application_url,
              application_opens, application_deadline, vendor_fee, notes, source_url, created_at, updated_at, seen_at)
            VALUES (?, ?, ?, ?, ?, ?, ?, 'new', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-          id, companyId, eventId, title, segment ?? "other", territoryFor(miles, state), miles, source === "manual" ? (options.userId ?? null) : null,
-          ...appFields, notes, sourceUrl, now, now, source === "manual" ? now : null,
+          id, companyId, eventId, title, segment ?? "other", territoryFor(miles, state), miles, handTyped ? (options.userId ?? null) : null,
+          ...appFields, notes, sourceUrl, now, now, handTyped ? now : null,
         ),
         stmt(
           "INSERT INTO activities (id, opportunity_id, company_id, user_id, kind, subject, created_at) VALUES (?, ?, ?, ?, 'import', ?, ?)",
-          newId(), id, companyId, options.userId ?? null, source === "manual" ? "Added by hand" : `Imported from ${source}`, now,
+          newId(), id, companyId, options.userId ?? null, source === "manual" ? "Added by hand" : handTyped ? `Added by hand from ${source}` : `Imported from ${source}`, now,
         ),
       );
       if (eventId) oppByEvent.set(eventId, id);
@@ -304,7 +310,7 @@ export async function importRecords(sourceRaw: string, records: unknown[], optio
   });
 
   await batch(statements);
-  if (source !== "manual") {
+  if (!handTyped) {
     await stmt(
       "INSERT INTO import_runs (id, source, received, created, updated, failed, errors, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
       newId(), source, result.received, result.created, result.updated, result.failed, JSON.stringify(result.errors.slice(0, 100)), now,

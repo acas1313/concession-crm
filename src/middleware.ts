@@ -34,9 +34,12 @@ async function discardBody(request: Request): Promise<void> {
   }
 }
 
+const MACHINE_DOORS = new Set(["/api/import", "/api/status", "/api/facebook/watchlist", "/api/facebook/communities", "/api/facebook/found", "/api/facebook/webhook"]);
+
 export const onRequest = defineMiddleware(async (context, next) => {
-  // The scraper's doors: no browser sign-in, its own token, checked in each route.
-  if (context.url.pathname === "/api/import" || context.url.pathname.startsWith("/api/refine/")) return withHeaders(await next());
+  // Machine doors: no browser sign-in. The scraper's carry the import token and Meta's webhook
+  // carries its signature, each checked in its own route.
+  if (MACHINE_DOORS.has(context.url.pathname) || context.url.pathname.startsWith("/api/refine/")) return withHeaders(await next());
 
   const email =
     (import.meta.env.DEV ? devEmail(context.url, __DEV_USER_EMAIL__) : null) ??

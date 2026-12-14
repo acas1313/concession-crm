@@ -327,3 +327,4 @@ code { background: var(--sunk); padding: 1px 5px; border-radius: 5px; }
 pre code { background: none; padding: 0; }
 
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; scroll-behavior: auto !important; } }
+.list.fb-link { margin-bottom: 16px; }
