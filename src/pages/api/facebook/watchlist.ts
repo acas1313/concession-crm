@@ -1,6 +1,7 @@
 /**
  * GET /api/facebook/watchlist — the public Facebook Pages owners marked "Watching" on the
- * Facebook board, for the scraper's fb-pages job. Empty while the pause switch is on.
+ * Facebook board, for the scraper's fb-search job (it searches each Page's address through web-search
+ * APIs; nothing opens Facebook). Empty while the pause switch is on.
  *   Authorization: Bearer <IMPORT_TOKEN>
  */
 import type { APIRoute } from "astro";

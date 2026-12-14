@@ -15,7 +15,7 @@ Content-Type: application/json
 }
 ```
 
-- `source`: a short, stable name for where the records came from (`google-maps`, `eventeny`, `edmtrain`, `festival-sites`, `facebook-search`, `facebook-pages`; Facebook is covered in `docs/FACEBOOK.md`). It is shown to the owners and is part of how duplicates are matched, so use the same name every run. `manual` is reserved.
+- `source`: a short, stable name for where the records came from (`google-maps`, `eventeny`, `edmtrain`, `festival-sites`, `facebook-search`; Facebook is covered in `docs/FACEBOOK.md`). It is shown to the owners and is part of how duplicates are matched, so use the same name every run. `manual` is reserved.
 - `records`: up to **200** per request. Send more in further requests.
 - Local testing: `http://localhost:4330/api/import` with the `IMPORT_TOKEN` from `.env`.
 

@@ -26,7 +26,7 @@ The original plan is `docs/brief.pdf`. Read it for the rules; don't follow its t
 - **Search:** companies and people, with merging of duplicates.
 - **Settings:** pause switch, owner names, scoring weights, home base, spreadsheet import, change history.
 - **Import door** at `/api/import` for the scraper, protected by a password. The format is in `docs/IMPORT.md`.
-- **Facebook** (added 2026-12-14): one-tap Facebook searches, a shared list of groups and Pages, Quick-Paste of a post into the pipeline with scam warnings, a list of group posts the scraper found, and a webhook for the business Page's inbox. Never logs in to Facebook. See `docs/FACEBOOK.md`.
+- **Facebook** (added 2026-12-14; 100% our own code, no Apify): one-tap Facebook searches by area (Local, NJ, NYC, Long Island, PA, CT, DE, FL, national EDM), a shared list of groups and Pages, Quick-Paste of a post into the pipeline with scam warnings, a list of group posts the scraper found, and a webhook for the business Page's inbox. Never logs in to Facebook. See `docs/FACEBOOK.md`.
 - **Sign-in** through Cloudflare Access: email plus a one-time code, no passwords stored.
 
 **The scraper** fetches pages politely (obeys robots.txt, slows down per site, stops at login walls and CAPTCHAs), remembers what it has seen, and has a `push` command that sends new and changed leads to the CRM. That connection was tested and works.

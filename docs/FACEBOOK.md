@@ -1,6 +1,6 @@
 # Facebook leads
 
-How the CRM finds and captures leads from Facebook without ever logging in to it. Built from the plan in `FACEBOOK_CRM_PLAN.md` (December 2026).
+How the CRM finds and captures leads from Facebook without ever logging in to it. Built from the plan in `FACEBOOK_CRM_PLAN.md` (December 2026), then switched to 100% our own code: no paid scrapers (no Apify).
 
 ## The rule
 
@@ -12,8 +12,8 @@ Never automate: joining groups, posting, commenting, or messaging strangers.
 
 | Track | What | Where | Source name in the CRM | Cost |
 | --- | --- | --- | --- | --- |
-| 1 | Public search: Google's index of public Facebook events, Pages and posts | Scraper: `concession-scraper fb-search` | `facebook-search` | Free (SerpApi free plan) |
-| 2 | Watched public Pages: new posts from promoters, towns, farms, breweries | Scraper: `concession-scraper fb-pages` | `facebook-pages` | About $2–5 a month on Apify |
+| 1 | Public search of Facebook events, Pages and posts through official search APIs, rotating weekly across Local, NJ, NYC, Long Island, PA, CT, DE, FL and national EDM festivals, then the organizer's own website | Scraper: `concession-scraper fb-search` | `facebook-search` | Free (Brave's monthly credit; Google or SerpApi as fallbacks) |
+| 2 | Watched public Pages: promoters, towns, farms, breweries marked Watching are searched by address each week (part of `fb-search`) | Scraper: `concession-scraper fb-search` | `facebook-search` | Free (same searches) |
 | 3 | Facebook board and Quick-Paste: one-tap searches, group tracker, paste a post | CRM: **Facebook** in the menu (`/facebook`) | `facebook-group` | Free, or pennies a month with AI reading |
 | 4 | Page inbox: messages and lead forms sent to the business's own Page | CRM: `/api/facebook/webhook` | `facebook-inbox` | Free |
 
@@ -25,10 +25,11 @@ On a computer it's **Facebook** in the left menu. On a phone, it's under **Setti
 
 - **Paste a Facebook post.** Copy a post's text (and its link, if you can), paste it, tap **Read the post**. The CRM fills in what the post says and leaves the rest empty. Check every field, then **Add to pipeline**. The post itself goes on the lead's timeline as evidence. If the lead already exists, only its empty fields are filled.
 - **Scam warning.** A red banner appears when a post asks for payment by Zelle, Venmo, Cash App or gift cards, hides the fee behind a DM, or uses a free email (gmail, yahoo…) for what it says is a town or big event with no official website. The warning is also saved in the lead's notes.
-- **Posts to check.** Group posts the weekly search found. Google only shows a snippet, so the organizer is unknown. **Open** it, and if it's worth it, **Paste it** (paste the full post text over the snippet for a better read). **Not useful** hides it.
-- **Find groups to join / Recent posts.** Each button opens Facebook's own search, already filtered to groups or to the newest posts. Group posts only show up in search for groups you've joined.
+- **Posts to check.** Group posts the weekly search found. The search only shows a snippet, so the organizer is unknown. **Open** it, and if it's worth it, **Paste it** (paste the full post text over the snippet for a better read). **Not useful** hides it.
+- **Search Facebook, by area.** Pick an area: Local (with searches for each community near home: Indian, Latino, Caribbean, Asian, Pride, church, school, college), New Jersey, NYC, Long Island, PA, CT, DE, Florida or national EDM festivals. Each button opens Facebook's own search, already filtered to groups or to the newest posts. Group posts only show up in search for groups you've joined.
 - **Groups & Pages.** One shared list. Status: To join → Requested → Joined, or Declined. Note each group's posting rules and whether self-promotion is allowed. **Checked today** records that someone scrolled it. Groups the weekly search finds are added as "To join" with a **Found by search** tag; they're named by their address until someone renames them.
-- **Watching (Pages only).** Mark a public Page **Watching** and the scraper's weekly `fb-pages` job reads its new posts.
+- **Watching (Pages only).** Mark a public Page **Watching** and the scraper's weekly `fb-search` looks up its new public posts by the Page's address (`site:facebook.com/<page>`). Pages whose address is only a number (`profile.php?id=`) can't be looked up this way; check those by hand.
+- **Links in a pasted post.** Quick-Paste keeps the organizer's own website in the **Organizer's website** field, a form or Eventeny link as the application link, and lists every link (Linktree included) in the notes. The next **Refine leads** run reads that website for contacts and vendor details.
 
 ## Turning on AI reading for Quick-Paste (optional)
 
@@ -67,11 +68,11 @@ What happens: a message creates a lead (or tops up the sender's existing one), t
 
 | Door | Use |
 | --- | --- |
-| `GET /api/status` | `{ "paused": true/false }`. Checked before any search or Apify call. |
+| `GET /api/status` | `{ "paused": true/false }`. Checked before any search is spent. |
 | `GET /api/facebook/watchlist` | Pages marked Watching. Empty while paused. |
 | `POST /api/facebook/communities` | `{ "source", "communities": [{ "url", "name" }] }`. Groups found by search → board as To join. |
 | `POST /api/facebook/found` | `{ "source", "posts": [{ "url", "title", "snippet", "city", "state", "group_url" }] }` → Posts to check. |
-| `POST /api/import` | Leads, as in `docs/IMPORT.md`, with source `facebook-search` or `facebook-pages`. |
+| `POST /api/import` | Leads, as in `docs/IMPORT.md`, with source `facebook-search`. |
 
 Source ids used: `fb-ev-<event id>`, `fb-post-<post id>`, `fb-page-<page>`, `fb-msg-<sender id>`, `fb-lead-<lead id>`.
 
@@ -81,8 +82,8 @@ Source ids used: `fb-ev-<event id>`, `fb-post-<post id>`, `fb-page-<page>`, `fb-
 
 ## Files
 
-- `migrations/0006_fb_communities.sql`: the group/Page list and the AI read counter. `0007_fb_found_posts.sql`: Posts to check.
-- `src/lib/facebook.ts`: search links, address parsing, pattern reading, scam signs, the board's queries.
+- `migrations/0006_fb_communities.sql`: the group/Page list and the AI read counter. `0007_fb_found_posts.sql`: Posts to check. `0009_fb_diy.sql`: the scrape checklist's description after Apify was dropped.
+- `src/lib/facebook.ts`: search links by area, address parsing, pattern reading (every US state), post links, scam signs, the board's queries.
 - `src/lib/ai.ts`: the AI read and its cap.
 - `src/pages/facebook/index.astro` (board), `src/pages/facebook/paste.astro` (Quick-Paste).
 - `src/pages/api/status.ts`, `src/pages/api/facebook/*.ts`: the doors above and the webhook.
