@@ -3,7 +3,7 @@
 import FinderTabs from "../../components/FinderTabs.astro";
 import App from "../../layouts/App.astro";
 import { all } from "../../lib/db";
-import { closeStaleRuns, history, setTargetActive, waitingPosts } from "../../lib/finder";
+import { closeStaleRuns, history, setTargetActive } from "../../lib/finder";
 import { fmtWhen } from "../../lib/util";
 
 if (Astro.request.method === "POST") {
@@ -12,8 +12,8 @@ if (Astro.request.method === "POST") {
   return Astro.redirect("/finder/history", 303);
 }
 await closeStaleRuns();
-const [rows, total, active] = await Promise.all([
-  history(30), waitingPosts(), all<{ id: string }>("SELECT id FROM finder_targets WHERE active = 1"),
+const [rows, active] = await Promise.all([
+  history(30), all<{ id: string }>("SELECT id FROM finder_targets WHERE active = 1"),
 ]);
 const on = new Set(active.map((t) => t.id));
 const running = rows.some((r) => r.status === "requested" || r.status === "running");
@@ -27,13 +27,13 @@ const counts = (r: (typeof rows)[number]) =>
 
 <App title="Lead Finder history" nav="finder">
   {running && <meta http-equiv="refresh" content="30" />}
+  <FinderTabs on="all" />
   <header class="head">
     <div class="titles">
-      <h1>Lead Finder</h1>
+      <h1>History</h1>
       <p class="sub">What ran lately, and anything that needs a look</p>
     </div>
   </header>
-  <FinderTabs on="history" posts={total} />
 
   <section class="section">
     <h2>Last 30 runs</h2>

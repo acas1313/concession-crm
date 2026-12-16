@@ -4,6 +4,7 @@
  * (accounts MediaDock downloads, hashtags and phrases), and the way into Quick-Paste.
  * The CRM never logs in to TikTok. Owners browse; the board keeps track.
  */
+import FinderTabs from "../../components/FinderTabs.astro";
 import App from "../../layouts/App.astro";
 import { SEGMENT_IDS, SEGMENTS, segmentLabel, TERRITORIES, territoryLabel } from "../../lib/constants";
 import { batch, stmt } from "../../lib/db";
@@ -101,7 +102,8 @@ const priorityClass = (p: string) => (p === "Very high" ? "hot" : p === "High" ?
 ---
 
 <App title="TikTok" nav="finder">
-  <a class="back" href="/finder/review">‹ Lead Finder</a>
+  <FinderTabs on="tiktok" />
+  <a class="back" href="/finder/tiktok">‹ TikTok tab</a>
   <header class="head">
     <div class="titles">
       <h1>TikTok</h1>

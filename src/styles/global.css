@@ -336,8 +336,14 @@ pre code { background: none; padding: 0; }
 .tabbar .with-badge .badge { position: absolute; top: -6px; left: 13px; min-width: 17px; height: 17px; padding: 0 4px; font-size: 11px; }
 .tabbar { grid-template-columns: repeat(6, 1fr); }
 .banner a { color: inherit; text-decoration: underline; }
-.seg.finder { display: flex; margin-bottom: 18px; }
-.seg.finder a { flex: 1; padding: 11px 6px; text-align: center; font-size: 14.5px; white-space: nowrap; }
+/* Phone: two rows of four, so every platform shows without scrolling. Event sites fills the last two places. */
+.platforms { display: grid; grid-template-columns: repeat(4, 1fr); gap: 3px; margin-bottom: 18px; padding: 4px; border-radius: 14px; background: var(--sunk); }
+.platforms a { display: flex; align-items: center; justify-content: center; position: relative; min-height: 44px; padding: 0 4px; border-radius: 10px; color: var(--muted); font-weight: 600; font-size: 14px; text-decoration: none; white-space: nowrap; }
+.platforms a:last-child { grid-column: span 2; }
+.platforms a:hover { color: var(--ink); }
+.platforms a[aria-current] { background: var(--raspberry); color: var(--on-strong); }
+.platforms .badge { position: absolute; top: -3px; right: -1px; min-width: 17px; height: 17px; padding: 0 4px; font-size: 11px; }
+.rowlink.source .chip { flex-shrink: 0; margin-left: auto; }
 .master { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; margin-bottom: 12px; }
 .master .grow { min-width: 200px; }
 .master .state { font: 700 18px/1.2 var(--display); color: var(--lime); }
@@ -378,7 +384,7 @@ pre code { background: none; padding: 0; }
 .pills a[aria-current] { background: var(--ink); color: var(--ground); }
 .pills .n { opacity: 0.7; font-variant-numeric: tabular-nums; }
 .watch { display: flex; align-items: center; gap: 10px; padding: 11px 14px; }
-.watch + .watch { border-top: 1px solid var(--line); }
+.watch ~ .watch { border-top: 1px solid var(--line); }
 .watch .t { font-weight: 600; overflow-wrap: anywhere; }
 .watch.off .t { color: var(--muted); }
 .watch .end { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
@@ -398,5 +404,6 @@ pre code { background: none; padding: 0; }
   .quick { grid-template-columns: repeat(4, 1fr); }
   .jobs { grid-template-columns: 1fr 1fr; }
   .pills { margin: 0 0 12px; padding: 3px; flex-wrap: wrap; }
-  .main.finder-page { max-width: 1000px; }
+  .platforms { display: flex; }
+  .platforms a { flex: 1 1 auto; padding: 0 8px; font-size: 15px; }
 }

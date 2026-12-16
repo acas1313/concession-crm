@@ -47,7 +47,7 @@ The weekly GitHub jobs start switched off; owners turn each one on in Lead Finde
 
 ## Lists to edit
 
-Owners edit them in the CRM under Lead Finder → Lists: websites and calendars, search phrases, competitor trucks and Instagram accounts. Facebook Pages, LinkedIn job titles and the TikTok watch list stay on their own boards. The files in the scraper's `config/` folder are only used when the CRM can't be reached.
+Owners edit them in the CRM on Lead Finder's tabs: searches and Instagram accounts on each platform's own tab, websites, calendars and competitor trucks under Event sites → Saved websites. Facebook Pages, LinkedIn job titles and the TikTok watch list stay on their own boards. The files in the scraper's `config/` folder are only used when the CRM can't be reached.
 
 Instagram accounts must also be in MediaDock's Saved creators, and so must TikTok accounts.
 

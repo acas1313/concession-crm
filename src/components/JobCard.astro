@@ -1,0 +1,95 @@
+---
+/** One source in Lead Finder: how it's going, Run now, and its weekly switch. Sources on the owner's Mac only report in. */
+import { EVENT_SITES, statusPill, type Job, type overview } from "../lib/finder";
+import { handleUrl } from "../lib/tiktok";
+import { fmtWhen } from "../lib/util";
+
+interface Props { job: Job; o: Awaited<ReturnType<typeof overview>>; links?: { href: string; label: string }[] }
+const { job: j, o, links = [] } = Astro.props;
+const many = (x: number, one: string, more = `${one}s`) => `${x.toLocaleString("en-US")} ${x === 1 ? one : more}`;
+const searches = (channel: string) => many(o.queries[channel] ?? 0, "search", "searches");
+const site = EVENT_SITES.find((s) => `site-${s.id}` === j.id);
+const notes: Record<string, string> = {
+  "web-sites": `${many(o.sites, "site")} on the list`,
+  "google-events": `${searches("google_events")} on the list`,
+  "fb-search": `${searches("facebook")} on the list, a share of them each week`,
+  "li-search": `${searches("linkedin")} on the list, plus job titles near home`,
+  "tt-search": `${searches("tiktok")} on the list`,
+  "refine-new": `${many(o.toResearch, "lead")} waiting`,
+  "li-refine": `${many(o.toLookUp, "lead")} waiting`,
+};
+const note = site ? `${searches(site.id)} on the list` : notes[j.id];
+const waiting: Record<string, number> = { "refine-new": o.toResearch, "li-refine": o.toLookUp };
+const runLabel: Record<string, string> = { "refine-new": "Research new leads", "li-refine": "Find decision-makers" };
+const mac = j.runner === "mac";
+const busy = j.last_status === "requested" || j.last_status === "running";
+const paused = o.settings.paused;
+const nothing = (j.id in waiting && !waiting[j.id]) || (site !== undefined && !o.queries[site.id]);
+const stale = mac && j.last_run_at !== null && Date.now() - Date.parse(j.last_run_at) > 8 * 86_400_000;
+const pill = stale ? { label: "No sync this week", tone: "soon" } : mac && !j.last_run_at ? { label: "Waiting for first report", tone: "" } : statusPill(j.last_status);
+const tiktokLinks = o.tiktokHandles.map(handleUrl).join("\n");
+---
+<div class="card job" id={j.id}>
+  <div class="top"><h3>{j.label}</h3><span class:list={["chip", pill.tone]}>{pill.label}</span></div>
+  <p class="s">{j.description}{mac && ` Runs ${j.schedule_label}.`}</p>
+  {note && <p class="s"><b>{note}</b></p>}
+  <p class="s">
+    {j.last_run_at
+      ? <>{mac ? "Synced" : "Last run"} {fmtWhen(j.last_run_at)}{!busy && !j.last_error && j.last_summary ? <> · {j.last_summary}</> : null}</>
+      : mac ? "The first report shows here after the next Monday run." : "Hasn't run from here yet"}
+  </p>
+  {stale && <p class="problem soft">Nothing has come in for over a week. Make sure your Mac is awake Saturday at 10 AM (MediaDock) and Monday at 9 AM (Claude).</p>}
+  {j.last_error && !busy && <p class:list={["problem", { soft: j.last_status !== "failed" }]}>{j.last_error} <a href="/finder/history">See details</a></p>}
+  {!mac && (
+    <div class="acts">
+      <form method="post">
+        <input type="hidden" name="_action" value="run" />
+        <input type="hidden" name="job" value={j.id} />
+        <button class:list={["btn", "small", { primary: j.id in waiting }]} type="submit" aria-label={`${runLabel[j.id] ?? "Run now"}: ${j.label}`} disabled={busy || paused || nothing}>{busy ? "Running…" : runLabel[j.id] ?? "Run now"}</button>
+      </form>
+      <form method="post">
+        <input type="hidden" name="_action" value="weekly" />
+        <input type="hidden" name="job" value={j.id} />
+        <input type="hidden" name="on" value={j.enabled ? "0" : "1"} />
+        <button class="toggle" type="submit" role="switch" aria-checked={j.enabled ? "true" : "false"} aria-label={`${j.label}: run every week`}>
+          <span class="track" aria-hidden="true"></span>
+          <span>{j.enabled ? `Weekly, ${j.schedule_label}` : "Weekly run is off"}</span>
+        </button>
+      </form>
+    </div>
+  )}
+  {j.id === "mac-instagram" && <div class="acts"><a class="btn small" href="/finder/targets.txt" download="targets.txt">Download Instagram list</a></div>}
+  {j.id === "mac-tiktok" && (
+    <>
+      {o.tiktokWaiting > 0 && <p class="s"><b>{many(o.tiktokWaiting, "account")}</b> still to add to MediaDock</p>}
+      <div class="acts"><button class="btn small" type="button" id="copy-tiktok" data-links={tiktokLinks} disabled={!tiktokLinks}>Copy TikTok accounts for MediaDock</button></div>
+    </>
+  )}
+  {links.length > 0 && <div class="acts">{links.map((l) => <a class="textlink" href={l.href} {...(l.href.startsWith("http") ? { target: "_blank", rel: "noopener noreferrer" } : {})}>{l.label}</a>)}</div>}
+  {j.id === "refine-new" && (
+    <details>
+      <summary>Research every lead again</summary>
+      <form method="post" class="form">
+        <input type="hidden" name="_action" value="run" />
+        <input type="hidden" name="job" value={j.id} />
+        <input type="hidden" name="scope" value="all" />
+        <p class="s">Takes longer and uses more searches. Useful a few months on, when events post new dates.</p>
+        <div><button class="btn small" type="submit" disabled={busy || paused}>Research all open leads</button></div>
+      </form>
+    </details>
+  )}
+</div>
+
+<script>
+  const button = document.querySelector<HTMLButtonElement>("#copy-tiktok");
+  button?.addEventListener("click", async () => {
+    const label = button.textContent;
+    try {
+      await navigator.clipboard.writeText(button.dataset.links ?? "");
+      button.textContent = "Copied. Paste into MediaDock's Batch links";
+    } catch {
+      button.textContent = "Couldn't copy. Try again";
+    }
+    setTimeout(() => (button.textContent = label), 4000);
+  });
+</script>

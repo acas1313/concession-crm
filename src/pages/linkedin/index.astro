@@ -4,6 +4,7 @@
  * title list for each kind of lead, posts the weekly search found, and the way into Quick-Paste.
  * The CRM never logs in to LinkedIn. Owners search from their own browser; the board builds the links.
  */
+import FinderTabs from "../../components/FinderTabs.astro";
 import App from "../../layouts/App.astro";
 import { batch, all, stmt } from "../../lib/db";
 import {
@@ -71,7 +72,8 @@ const edmXray = xrayUrl(`site:linkedin.com/in (${EDM_TITLES.map(q).join(" OR ")}
 ---
 
 <App title="LinkedIn" nav="finder">
-  <a class="back" href="/finder/review">‹ Lead Finder</a>
+  <FinderTabs on="linkedin" />
+  <a class="back" href="/finder/linkedin">‹ LinkedIn tab</a>
   <header class="head">
     <div class="titles">
       <h1>LinkedIn</h1>

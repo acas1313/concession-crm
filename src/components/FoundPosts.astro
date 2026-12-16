@@ -1,0 +1,44 @@
+---
+/** Posts the searches found that wait for an owner: add as a lead, open, or dismiss. */
+import { listFoundPosts } from "../lib/facebook";
+import { listLiFoundPosts } from "../lib/linkedin";
+import { fmtDate, place } from "../lib/util";
+
+interface Props { channel?: "facebook" | "linkedin"; total: number }
+const { channel, total } = Astro.props;
+const [fb, li] = await Promise.all([channel === "linkedin" ? [] : listFoundPosts(), channel === "facebook" ? [] : listLiFoundPosts()]);
+const posts = [
+  ...fb.map((p) => ({ ...p, channel: "facebook", board: "Facebook", author: null as string | null })),
+  ...li.map((p) => ({ ...p, channel: "linkedin", board: "LinkedIn" })),
+].sort((a, b) => b.found_at.localeCompare(a.found_at));
+---
+<section class="section" id="posts">
+  <h2>Found posts waiting for you <span class="count">{total}</span></h2>
+  {posts.length === 0 && <p class="empty">Nothing waiting. New posts show up here after a search runs.</p>}
+  <div class="stack">
+    {posts.map((p) => (
+      <div class="card job">
+        <div class="row" style="gap:6px">
+          {!channel && <span class="chip go">{p.board}</span>}
+          {p.author && <span class="chip">{p.author}</span>}
+          {(p.city || p.state) && <span class="chip">{place(p.city, p.state)}</span>}
+          {p.start_date && <span class="chip soon">{fmtDate(p.start_date)}</span>}
+          <span class="chip">Found {fmtDate(p.found_at.slice(0, 10))}</span>
+        </div>
+        <h3>{p.title ?? `${p.board} post`}</h3>
+        {p.snippet && <p class="s">{p.snippet}</p>}
+        <div class="acts">
+          <a class="btn small primary" href={`/${p.channel}/paste?found=${p.id}`}>Add as lead</a>
+          <a class="btn small" href={p.url} target="_blank" rel="noopener noreferrer">Open</a>
+          <form method="post">
+            <input type="hidden" name="_action" value="dismiss" />
+            <input type="hidden" name="channel" value={p.channel} />
+            <input type="hidden" name="id" value={p.id} />
+            <button class="btn small" type="submit">Dismiss</button>
+          </form>
+        </div>
+      </div>
+    ))}
+  </div>
+  {total > posts.length && <p class="muted" style="margin-top:10px">Showing the newest {posts.length} of {total}.</p>}
+</section>

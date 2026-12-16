@@ -35,13 +35,42 @@ export const SITE_KIND_IDS = SITE_KINDS.map((k) => k.id) as readonly string[];
 export const TARGET_KIND_IDS = [...SITE_KIND_IDS, "competitor_truck", "instagram_account"] as readonly string[];
 export const siteKindLabel = (id: string) => SITE_KINDS.find((k) => k.id === id)?.label ?? "Website";
 
-export const CHANNELS = [
+/**
+ * Ticket and festival sites, each with its own job ("site-<id>"). Their rules don't allow automatic reading, so the
+ * scraper only searches the web for their events (concession_scraper/connectors/event_sites.py) and never opens them.
+ */
+export const EVENT_SITES = [
+  { id: "dice", label: "DICE", url: "https://dice.fm", example: "Brooklyn warehouse party", rank: 4 },
+  { id: "eventbrite", label: "Eventbrite", url: "https://www.eventbrite.com", example: "New Jersey beer festival", rank: 4 },
+  { id: "ra", label: "Resident Advisor", url: "https://ra.co/events", example: "Asbury Park", rank: 4 },
+  { id: "edmtrain", label: "EDMTrain", url: "https://edmtrain.com", example: "Atlantic City", rank: 25 },
+  { id: "festivalnet", label: "FestivalNet", url: "https://festivalnet.com", example: "New Jersey craft fair", rank: 18 },
+  { id: "partiful", label: "Partiful", url: "https://partiful.com", example: "Brooklyn day party", rank: 9 },
+  { id: "allevents", label: "AllEvents", url: "https://allevents.in", example: "New Jersey night market", rank: null },
+  { id: "musicfestivalwizard", label: "Music Festival Wizard", url: "https://www.musicfestivalwizard.com", example: "New Jersey", rank: 39 },
+  { id: "fairsandfestivals", label: "Fairs and Festivals", url: "https://www.fairsandfestivals.net", example: "New Jersey", rank: 32 },
+] as const;
+
+/** Worth a look, but nothing reads them automatically. */
+export const BY_HAND_SITES = [
+  { label: "Shotgun", url: "https://shotgun.live/en/cities/new-york", what: "Club nights and raves in New York" },
+  { label: "Posh", url: "https://posh.vip/explore", what: "Parties and pop-up events" },
+  { label: "Tixr", url: "https://www.tixr.com", what: "Food and music festivals" },
+  { label: "Bandsintown", url: "https://www.bandsintown.com", what: "Concerts and tour dates" },
+  { label: "Roaming Hunger", url: "https://roaminghunger.com", what: "People booking food trucks" },
+  { label: "StreetFoodFinder", url: "https://streetfoodfinder.com", what: "Where other food trucks work" },
+  { label: "Craigslist", url: "https://newjersey.craigslist.org", what: "Gigs asking for food vendors" },
+  { label: "Nextdoor", url: "https://nextdoor.com", what: "Block parties and neighborhood events" },
+] as const;
+
+export const CHANNELS: readonly { id: string; label: string; job: string; example: string }[] = [
   { id: "google_events", label: "Google Events", job: "google-events", example: "Orlando food truck festival" },
   { id: "facebook", label: "Facebook", job: "fb-search", example: "food vendors wanted" },
   { id: "linkedin", label: "LinkedIn", job: "li-search", example: "employee appreciation food truck" },
   { id: "tiktok", label: "TikTok", job: "tt-search", example: "vendor applications open" },
-] as const;
-export const CHANNEL_IDS = CHANNELS.map((c) => c.id) as readonly string[];
+  ...EVENT_SITES.map((s) => ({ id: s.id, label: s.label, job: `site-${s.id}`, example: s.example })),
+];
+export const CHANNEL_IDS: readonly string[] = CHANNELS.map((c) => c.id);
 export const channelLabel = (id: string) => CHANNELS.find((c) => c.id === id)?.label ?? id;
 
 export const IG_CATEGORIES = [
@@ -51,20 +80,30 @@ export const IG_CATEGORIES = [
   { id: "other", label: "Food truck or other" },
 ] as const;
 
-export const JOB_GROUPS = [
-  { id: "portals", title: "Websites and event listings" },
-  { id: "social", title: "Social searches" },
-  { id: "research", title: "Research leads you already have" },
-] as const;
+/** The tabs at the top of Lead Finder, and the jobs each one holds. */
+export const PLATFORMS: readonly { id: string; label: string; sub: string; jobs: readonly string[]; channel?: string }[] = [
+  { id: "instagram", label: "Instagram", sub: "Flyers and posts from the accounts you watch", jobs: ["mac-instagram"] },
+  { id: "tiktok", label: "TikTok", sub: "New accounts to watch, and videos from the ones you picked", jobs: ["tt-search", "mac-tiktok"], channel: "tiktok" },
+  { id: "facebook", label: "Facebook", sub: "Public events, Pages and posts asking for food vendors", jobs: ["fb-search"], channel: "facebook" },
+  { id: "linkedin", label: "LinkedIn", sub: "Posts asking for food trucks, and the people who book them", jobs: ["li-search", "li-refine"], channel: "linkedin" },
+  { id: "google", label: "Google", sub: "Festivals, fairs and shows from Google's event listings", jobs: ["google-events"], channel: "google_events" },
+  { id: "sites", label: "Event sites", sub: "DICE, Eventbrite, Resident Advisor, EDMTrain, FestivalNet and more", jobs: [
+    ...EVENT_SITES.slice(0, 5).map((s) => `site-${s.id}`), "eventeny-sweep", ...EVENT_SITES.slice(5).map((s) => `site-${s.id}`), "web-sites",
+  ] },
+];
+export const platformOf = (channel: string) => PLATFORMS.find((p) => p.channel === channel)?.id ?? "sites";
+export const RESEARCH_JOBS = ["refine-new", "li-refine"] as const;
 
 const REFINE_SCOPES: Record<string, string> = { "refine-new": "new", "li-refine": "linkedin" };
 /** Which row of the scrape checklist a finished job ticks, and the import source its leads arrive under. */
 const CHECKLIST_RANK: Record<string, number[]> = {
   "eventeny-sweep": [41], "google-events": [42], "web-sites": [45, 46], "fb-search": [1], "li-search": [2], "tt-search": [8], "mac-instagram": [44], "mac-tiktok": [8],
+  ...Object.fromEntries(EVENT_SITES.filter((s) => s.rank !== null).map((s) => [`site-${s.id}`, [s.rank as number]])),
 };
 const JOB_SOURCES: Record<string, string> = {
   "eventeny-sweep": "eventeny-sweep", "web-sites": "web-sites", "google-events": "google-events", "facebook-search": "fb-search",
   "linkedin-search": "li-search", "tiktok-discovery": "tt-search", instagram: "mac-instagram", "mediadock-tiktok": "mac-tiktok", "tiktok-competitor": "mac-tiktok",
+  ...Object.fromEntries(EVENT_SITES.map((s) => [`site-${s.id}`, `site-${s.id}`])),
 };
 /** Plain names for leads that came in some other way than a Lead Finder run. */
 const IMPORT_LABELS: Record<string, string> = {
@@ -79,6 +118,7 @@ const JOB_METERS: Record<string, string[]> = {
   "li-search": ["brave_searches", "serpapi_searches"],
   "tt-search": ["brave_searches", "serpapi_searches"],
   "li-refine": ["brave_searches", "serpapi_searches"],
+  ...Object.fromEntries(EVENT_SITES.map((s) => [`site-${s.id}`, ["brave_searches", "serpapi_searches"]])),
 };
 export const METERS = [
   { id: "brave_searches", label: "Web searches", cap: 900 },
@@ -231,7 +271,7 @@ export async function overview() {
     : null;
   return {
     settings, jobs, usage, ai,
-    newThisWeek: fresh?.week ?? 0, unseen: fresh?.unseen ?? 0, toResearch: research?.fresh ?? 0, toLookUp: research?.li ?? 0, posts: fb + li,
+    newThisWeek: fresh?.week ?? 0, unseen: fresh?.unseen ?? 0, toResearch: research?.fresh ?? 0, toLookUp: research?.li ?? 0, posts: fb + li, postsOn: { facebook: fb, linkedin: li } as Record<string, number>,
     sites: sites?.n ?? 0, queries: Object.fromEntries(queries.map((q) => [q.channel, q.n])) as Record<string, number>,
     tiktokHandles: tiktok.filter((w) => w.kind === "account" && w.active).map((w) => w.value),
     tiktokWaiting: tiktok.filter((w) => w.kind === "account" && w.active && !w.in_mediadock).length,
@@ -357,7 +397,9 @@ export function targetValue(input: TargetInput): { kind: string; name: string; v
   const url = normalizeUrl(raw);
   if (!url || !/^https?:/.test(url)) return { error: "That isn't a web address. Copy it from the top of your browser." };
   const host = new URL(url).hostname.replace(/^www\./, "");
-  if (/(^|\.)(facebook|instagram|tiktok|linkedin|eventbrite|dice|ra|eventeny)\.(com|fm|co)$/.test(host)) return { error: "That site doesn't allow automatic reading or has its own board. Use the Facebook, LinkedIn or TikTok lists instead." };
+  if (/(^|\.)(facebook|instagram|tiktok|linkedin|eventeny)\.com$/.test(host)) return { error: "That site has its own tab at the top. Add it there instead." };
+  const site = EVENT_SITES.find((s) => host === new URL(s.url).hostname.replace(/^www\./, ""));
+  if (site) return { error: `${site.label} doesn't allow automatic reading of its pages. Add a search for it on the Event sites tab instead.` };
   return { kind, name: name ?? host, value: url.replace(/\/$/, "") };
 }
 
@@ -430,6 +472,34 @@ export async function removeQuery(id: string, userId: string): Promise<void> {
     stmt("DELETE FROM finder_queries WHERE id = ?", id),
     activity({ userId, kind: "edit", subject: `Lead Finder: removed ${channelLabel(q.channel)} search "${q.query_text}"` }),
   ]);
+}
+
+/**
+ * Every button on the Lead Finder pages. Returns where to land ("#id" of the card or row just changed), a message
+ * to show, or an error.
+ */
+export async function finderAction(form: FormData, userId: string): Promise<{ hash?: string; started?: boolean; message?: string; error?: string }> {
+  const action = String(form.get("_action"));
+  const id = String(form.get("id") ?? "");
+  const job = String(form.get("job") ?? "");
+  const on = form.get("on") === "1";
+  const told = (r: { ok: boolean; message: string }) => (r.ok ? { message: r.message } : { error: r.message });
+  switch (action) {
+    case "pause": await setPaused(form.get("paused") === "1", userId); return {};
+    case "weekly": await setJobEnabled(job, on, userId); return { hash: job };
+    case "run": {
+      const result = await startJob(job, userId, form.get("scope") === "all" ? "all" : undefined);
+      return result.ok ? { hash: job, started: true } : { error: result.message };
+    }
+    case "add-target": return told(await addTarget({ kind: form.get("kind"), name: form.get("name"), value: form.get("value"), area: form.get("area"), segment: form.get("segment") }, userId));
+    case "add-query": return told(await addQuery(String(form.get("channel")), form.get("phrase"), form.get("area"), userId));
+    case "target": await setTargetActive(id, on, userId); return { hash: `r-${id}` };
+    case "query": await setQueryActive(id, on, userId); return { hash: `r-${id}` };
+    case "remove-target": await removeTarget(id, userId); return { hash: "list" };
+    case "remove-query": await removeQuery(id, userId); return { hash: "list" };
+    case "dismiss": await dismissPost(String(form.get("channel")), id, userId); return { hash: "posts" };
+    default: return {};
+  }
 }
 
 // ── The scraper's side ───────────────────────────────────────────────────────
