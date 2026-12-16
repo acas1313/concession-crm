@@ -3,7 +3,7 @@
 # Weekly Instagram leads: what to look for
 
 Read by the weekly Claude task (model: Sonnet 5.5) for every post in a batch. The business is a
-pizza and slushy food trailer based in New Brunswick, NJ. Its top-priority market is electronic
+New American food trailer (pizza and slushies come second) based in New Brunswick, NJ. Its top-priority market is electronic
 music: raves, EDM festivals, nightclubs, promoters, and concert and music venues. Every EDM genre counts.
 
 ## Every post: read the photos and the caption

@@ -385,7 +385,7 @@ export function checkAgainstText(ai: LiFacts, pasted: string): LiFacts {
 export function templateNote(p: { contactName: string | null; about: string | null; home: string }): string {
   const first = p.contactName?.split(/\s+/)[0];
   const note =
-    `Hi${first ? ` ${first}` : ""}, I run a pizza and frozen-drink concession trailer based near ${p.home}.` +
+    `Hi${first ? ` ${first}` : ""}, I run a New American food trailer based near ${p.home}.` +
     `${p.about ? ` I'd love to be considered as a food vendor for ${p.about}.` : " I'd love to be considered as a food vendor at your events."}` +
     " Happy to send our menu and setup details. Thanks!";
   return note.slice(0, 300);

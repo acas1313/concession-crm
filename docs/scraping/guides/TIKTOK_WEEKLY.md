@@ -2,8 +2,8 @@
 
 # Weekly TikTok leads: what to look for
 
-Read by the weekly Claude task for every post in a batch from `tt-collect`. The business is a pizza and
-slushy food trailer based in New Brunswick, NJ. It works NJ, NYC, Long Island, eastern PA, CT, DE and
+Read by the weekly Claude task for every post in a batch from `tt-collect`. The business is a New American
+food trailer (pizza and slushies come second) based in New Brunswick, NJ. It works NJ, NYC, Long Island, eastern PA, CT, DE and
 Florida, plus major EDM festivals anywhere.
 
 Each post in the batch has: `source_id`, `post_url`, `account`, `role`, `posted` (the date it went up),
@@ -17,7 +17,7 @@ Each post in the batch has: `source_id`, `post_url`, `account`, `role`, `posted`
 - **competitor_truck**: the account is another food truck. **The lead is the place or event hosting the
   truck** ("Find us at Riverbend Brewery this Saturday" gives Riverbend Brewery). Never make the truck a
   lead, never put the truck's TikTok or contacts on a record. In the notes, say which truck worked there
-  and whether pizza or slushies were already being sold. A truck's post that names no host: skip it.
+  and what food it sells, above all New American, then pizza or slushies. A truck's post that names no host: skip it.
 - **local_creator**: the account only reports. The lead is the event, venue or organizer the post is
   about. Don't put the creator's TikTok on it.
 
@@ -77,7 +77,7 @@ Each post in the batch has: `source_id`, `post_url`, `account`, `role`, `posted`
                 "city": "Somerville", "state": "NJ"},
       "contacts": [],
       "opportunity": {"title": "Riverbend Craft Brewery: Food Truck Fridays",
-                      "notes": "Caption: \"Find us at Riverbend every Friday\". Posted by a taco truck we watch: the brewery books outside food trucks. No pizza or slushies mentioned."}
+                      "notes": "Caption: \"Find us at Riverbend every Friday\". Posted by a taco truck we watch: the brewery books outside food trucks. No New American food, pizza or slushies mentioned."}
     }
   ],
   "skipped": [{"post_url": "https://www.tiktok.com/@x/video/1", "reason": "dance trend"}],
