@@ -1,0 +1,323 @@
+---
+/**
+ * Content Studio, tab 1: the library. Every collected post as a card, best breakout first.
+ * Default order is the small-account-first outlier score, so a 3K-follower truck with 200K views
+ * sits above a 2M-follower brand with the same views. Filters live in a folded drawer.
+ */
+import App from "../../layouts/App.astro";
+import ContentTabs from "../../components/ContentTabs.astro";
+import { TOP_SCORE } from "../../lib/content-score";
+import { all, batch, first, stmt, type Param } from "../../lib/db";
+import {
+  AUDIO_TYPES, CATEGORIES, CTA_TYPES, fmtCount, fmtPct, HOOK_TYPES, labelOf, LIGHTING, MEDIA_KINDS, outlierBadge, PACING, PLATFORMS, PRODUCTS,
+  PROMOS, SUBJECTS, TIERS, type LibraryPost,
+} from "../../lib/content";
+import { activity } from "../../lib/opps";
+import { fmtDate, nowIso } from "../../lib/util";
+
+const user = Astro.locals.user;
+const url = Astro.url;
+
+if (Astro.request.method === "POST") {
+  const form = await Astro.request.formData();
+  const id = String(form.get("id") ?? "");
+  const post = await first<{ id: string; starred: number; creator_handle: string }>("SELECT id, starred, creator_handle FROM content_posts WHERE id = ?", id);
+  if (post && form.get("_action") === "star") {
+    const on = post.starred ? 0 : 1;
+    await batch([
+      stmt("UPDATE content_posts SET starred = ?, updated_at = ? WHERE id = ?", on, nowIso(), post.id),
+      activity({ userId: user.id, kind: "edit", subject: `Content Studio: ${on ? "saved" : "unsaved"} @${post.creator_handle}'s post ${on ? "to" : "from"} the inspiration library` }),
+    ]);
+  }
+  return Astro.redirect(`${url.pathname}${url.search}#p${id}`, 303);
+}
+
+const q = (k: string) => (url.searchParams.get(k) ?? "").trim();
+const preset = q("preset") || "all";
+const PRESETS = [
+  { id: "all", label: "All" },
+  { id: "small", label: "Small-account breakouts (<25K)" },
+  { id: "top", label: "Top score (65+)" },
+  { id: "outliers", label: "Outliers (3×+)" },
+  { id: "saves", label: "High saves" },
+  { id: "shares", label: "High shares" },
+  { id: "new_american", label: "New American" },
+  { id: "pizza", label: "Pizza" },
+  { id: "slushy", label: "Slushies" },
+  { id: "promos", label: "Promos & collabs" },
+  { id: "starred", label: "Inspiration ★" },
+  { id: "mine", label: "My posts" },
+];
+const SORTS = [
+  { id: "outlier", label: "Score", sql: "p.outlier_score" },
+  { id: "vtf", label: "Views ÷ followers", sql: "p.views_to_followers" },
+  { id: "views", label: "Views", sql: "p.views" },
+  { id: "velocity", label: "Growth velocity", sql: "velocity" },
+  { id: "save_rate", label: "Save rate", sql: "p.save_rate" },
+  { id: "share_rate", label: "Share rate", sql: "p.share_rate" },
+  { id: "newest", label: "Newest", sql: "p.posted_at" },
+];
+const TIME_WINDOWS = [
+  { id: "morning", label: "Morning (5–11)", lo: "05:00", hi: "11:00" },
+  { id: "midday", label: "Midday (11–3)", lo: "11:00", hi: "15:00" },
+  { id: "evening", label: "Evening (3–9)", lo: "15:00", hi: "21:00" },
+  { id: "late", label: "Late night (9–5)", lo: "21:00", hi: "05:00" },
+];
+const DURATIONS = [
+  { id: "short", label: "Under 15s", lo: 0, hi: 15 },
+  { id: "mid", label: "15–60s", lo: 15, hi: 60 },
+  { id: "long", label: "Over 60s", lo: 60, hi: 100_000 },
+];
+const DOWS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+
+const where: string[] = [];
+const args: Param[] = [];
+const add = (sql: string, ...v: Param[]) => {
+  where.push(sql);
+  args.push(...v);
+};
+const eq = (param: string, col: string) => {
+  if (q(param)) add(`${col} = ?`, q(param));
+};
+const atLeast = (param: string, col: string) => {
+  const v = Number(q(param));
+  if (q(param) && Number.isFinite(v)) add(`${col} >= ?`, v);
+};
+
+if (preset === "mine") add("a.is_own_brand = 1");
+else add("COALESCE(a.is_own_brand, 0) = 0");
+if (preset === "small") add("COALESCE(p.creator_followers_at_import, a.follower_count) < 25000 AND p.views_to_followers >= 5");
+if (preset === "top") add("p.outlier_score >= ?", TOP_SCORE);
+if (preset === "outliers") add("(p.views_to_followers >= 3 OR p.views_to_median >= 3 OR p.likes_to_median >= 3)");
+if (preset === "new_american") add("(p.product_focus = 'new_american' OR p.caption LIKE '%new american%')");
+if (preset === "saves") add("p.save_rate IS NOT NULL");
+if (preset === "shares") add("p.share_rate IS NOT NULL");
+if (preset === "pizza") add("(p.product_focus IN ('pizza', 'combo') OR p.caption LIKE '%pizza%')");
+if (preset === "slushy") add("(p.product_focus IN ('slushy', 'combo') OR p.caption LIKE '%slush%')");
+if (preset === "promos") add("p.promo_type IS NOT NULL AND p.promo_type <> 'none'");
+if (preset === "starred") add("p.starred = 1");
+
+const search = q("q");
+if (search) {
+  const like = `%${search.replace(/[%_]/g, "")}%`;
+  add(
+    `(p.caption LIKE ? OR p.transcript LIKE ? OR p.hook_text LIKE ? OR p.keywords_json LIKE ? OR p.hashtags_json LIKE ? OR p.sound_name LIKE ?
+      OR p.audience_faqs LIKE ? OR p.owner_notes LIKE ? OR p.creator_handle LIKE ?)`,
+    ...Array(9).fill(like),
+  );
+}
+eq("platform", "p.platform");
+eq("kind", "p.media_kind");
+eq("tier", "a.size_tier");
+eq("category", "a.category");
+eq("subject", "p.subject_matter");
+eq("product", "p.product_focus");
+eq("dow", "p.posted_dow");
+eq("pacing", "p.pacing");
+eq("hook", "p.hook_type");
+eq("audio", "p.audio_type");
+eq("cta", "p.cta_type");
+eq("promo", "p.promo_type");
+eq("lighting", "p.visual_lighting");
+if (q("genre")) add("p.music_genre LIKE ?", `%${q("genre")}%`);
+atLeast("min_vtf", "p.views_to_followers");
+atLeast("min_outlier", "p.outlier_score");
+atLeast("min_views", "p.views");
+atLeast("min_save", "p.save_rate");
+const tw = TIME_WINDOWS.find((t) => t.id === q("time"));
+if (tw) add(tw.lo < tw.hi ? "p.posted_time >= ? AND p.posted_time < ?" : "(p.posted_time >= ? OR p.posted_time < ?)", tw.lo, tw.hi);
+const dur = DURATIONS.find((d) => d.id === q("duration"));
+if (dur) add("p.duration_sec >= ? AND p.duration_sec < ?", dur.lo, dur.hi);
+if (/^\d{4}-\d{2}-\d{2}$/.test(q("from"))) add("p.posted_at >= ?", q("from"));
+if (/^\d{4}-\d{2}-\d{2}$/.test(q("to"))) add("substr(p.posted_at, 1, 10) <= ?", q("to"));
+if (q("sentiment") === "1") add("(p.sentiment_positive IS NOT NULL OR p.sentiment_complaints IS NOT NULL OR p.audience_faqs IS NOT NULL)");
+
+const presetSort = preset === "saves" ? "save_rate" : preset === "shares" ? "share_rate" : "outlier";
+const sort = SORTS.find((s) => s.id === q("sort")) ?? SORTS.find((s) => s.id === presetSort)!;
+const PAGE = 60;
+const page = Math.max(1, Number(q("page")) || 1);
+
+// Velocity: views gained per day between the post's first and latest snapshots.
+const posts = await all<LibraryPost & { velocity: number | null }>(
+  `SELECT p.*, a.size_tier, a.is_own_brand, COALESCE(p.creator_followers_at_import, a.follower_count) AS followers,
+     (SELECT CASE WHEN COUNT(*) > 1 THEN (MAX(s.views) - MIN(s.views)) * 1.0 / MAX(1, julianday(MAX(s.snapshot_date)) - julianday(MIN(s.snapshot_date))) END
+        FROM content_post_snapshots s WHERE s.post_id = p.id AND s.views IS NOT NULL) AS velocity
+   FROM content_posts p LEFT JOIN content_accounts a ON a.id = p.account_id
+   ${where.length ? `WHERE ${where.join(" AND ")}` : ""}
+   ORDER BY ${sort.sql} IS NULL, ${sort.sql} DESC, p.views DESC, p.created_at DESC
+   LIMIT ? OFFSET ?`,
+  ...args, PAGE + 1, (page - 1) * PAGE,
+);
+const more = posts.length > PAGE;
+const shown = posts.slice(0, PAGE);
+const total = (await first<{ n: number }>("SELECT COUNT(*) AS n FROM content_posts"))?.n ?? 0;
+const accounts = (await first<{ n: number }>("SELECT COUNT(*) AS n FROM content_accounts"))?.n ?? 0;
+
+const DRAWER_KEYS = ["platform", "kind", "tier", "category", "subject", "product", "min_vtf", "min_outlier", "min_views", "min_save", "sort", "dow", "time", "from", "to", "pacing", "duration", "hook", "audio", "genre", "cta", "promo", "lighting", "sentiment"];
+const MORE_KEYS = DRAWER_KEYS.slice(11);
+const active = DRAWER_KEYS.filter((k) => q(k)).length;
+const presetHref = (id: string) => {
+  const u = new URLSearchParams(url.searchParams);
+  u.delete("page");
+  if (id === "all") u.delete("preset");
+  else u.set("preset", id);
+  const s = u.toString();
+  return `/content${s ? `?${s}` : ""}`;
+};
+const pageHref = (n: number) => {
+  const u = new URLSearchParams(url.searchParams);
+  u.set("page", String(n));
+  return `/content?${u}`;
+};
+const hookOf = (p: LibraryPost) => p.hook_text ?? p.caption?.split("\n").find((l) => l.trim()) ?? "No caption";
+const kindShort = (k: string | null) => (k === "tiktok_video" ? "TT" : labelOf(MEDIA_KINDS, k));
+const sel = (list: readonly { id: string; label: string }[], name: string, any: string) => ({ list, name, any, value: q(name) });
+const core = [
+  sel(PLATFORMS, "platform", "Any platform"),
+  sel(MEDIA_KINDS, "kind", "Any format"),
+  sel(TIERS, "tier", "Any account size"),
+  sel(CATEGORIES, "category", "Any account type"),
+  sel(SUBJECTS, "subject", "Any subject"),
+  sel(PRODUCTS, "product", "Any product"),
+];
+const moreSel = [
+  sel(DOWS.map((d) => ({ id: d, label: d })), "dow", "Any day"),
+  sel(TIME_WINDOWS, "time", "Any time"),
+  sel(PACING, "pacing", "Any pacing"),
+  sel(DURATIONS, "duration", "Any length"),
+  sel(HOOK_TYPES, "hook", "Any hook type"),
+  sel(AUDIO_TYPES, "audio", "Any audio"),
+  sel(CTA_TYPES, "cta", "Any call to action"),
+  sel(PROMOS, "promo", "Any promo"),
+  sel(LIGHTING, "lighting", "Any lighting"),
+];
+---
+
+<App title="Content" nav="content" wide>
+  <header class="head">
+    <div class="titles">
+      <h1>Content Studio</h1>
+      <p class="sub">What's working for food trucks and creators, small accounts first, and how to make it ours.</p>
+    </div>
+    <div class="tools"><a class="btn primary small" href="/content/paste">+ Add a post</a></div>
+  </header>
+  <ContentTabs on="library" />
+
+  <form class="searchbar" method="get" action="/content">
+    {[...url.searchParams].filter(([k]) => k !== "q" && k !== "page").map(([k, v]) => <input type="hidden" name={k} value={v} />)}
+    <input type="search" name="q" value={search} placeholder="Search captions, transcripts, hooks, sounds, notes" aria-label="Search posts" />
+    <button class="btn small" type="submit">Search</button>
+  </form>
+
+  <nav class="presets" aria-label="Quick views">
+    {PRESETS.map((p) => <a href={presetHref(p.id)} class:list={[{ on: preset === p.id }]}>{p.label}</a>)}
+  </nav>
+
+  <details class="fold drawer" open={active > 0 ? true : undefined}>
+    <summary>Filters {active > 0 && <span class="chip go">{active}</span>}<span class="aside">{shown.length}{more ? "+" : ""} shown</span></summary>
+    <form class="inner" method="get" action="/content">
+      {preset !== "all" && <input type="hidden" name="preset" value={preset} />}
+      {search && <input type="hidden" name="q" value={search} />}
+      <div class="grid3">
+        {core.map((s) => (
+          <select name={s.name} aria-label={s.any}>
+            <option value="">{s.any}</option>
+            {s.list.map((c) => <option value={c.id} selected={s.value === c.id}>{c.label}</option>)}
+          </select>
+        ))}
+      </div>
+      <div class="grid3">
+        <label class="field"><span>Min views ÷ followers</span><input type="number" step="0.1" min="0" name="min_vtf" value={q("min_vtf")} placeholder="e.g. 5" /></label>
+        <label class="field"><span>Min score (0–100)</span><input type="number" step="1" min="0" max="100" name="min_outlier" value={q("min_outlier")} placeholder="e.g. 65" /></label>
+        <label class="field"><span>Min views</span><input type="number" min="0" name="min_views" value={q("min_views")} placeholder="e.g. 10000" /></label>
+        <label class="field"><span>Min save rate %</span><input type="number" step="0.1" min="0" name="min_save" value={q("min_save")} placeholder="e.g. 2" /></label>
+        <label class="field"><span>Sort by</span>
+          <select name="sort">{SORTS.map((s) => <option value={s.id} selected={sort.id === s.id}>{s.label}</option>)}</select>
+        </label>
+      </div>
+      <details class="fold" open={MORE_KEYS.some((k) => q(k)) ? true : undefined}>
+        <summary>More filters: timing, structure, audio, copy, visuals</summary>
+        <div class="inner">
+          <div class="grid3">
+            {moreSel.map((s) => (
+              <select name={s.name} aria-label={s.any}>
+                <option value="">{s.any}</option>
+                {s.list.map((c) => <option value={c.id} selected={s.value === c.id}>{c.label}</option>)}
+              </select>
+            ))}
+            <input type="text" name="genre" value={q("genre")} placeholder="Music genre" aria-label="Music genre" />
+            <label class="field"><span>Posted from</span><input type="date" name="from" value={q("from")} /></label>
+            <label class="field"><span>Posted to</span><input type="date" name="to" value={q("to")} /></label>
+          </div>
+          <label class="row"><input type="checkbox" name="sentiment" value="1" checked={q("sentiment") === "1"} /> Only posts with comment sentiment or FAQs</label>
+        </div>
+      </details>
+      <div class="row end">
+        <a class="btn small" href={presetHref(preset)}>Clear</a>
+        <button class="btn primary small" type="submit">Show posts</button>
+      </div>
+    </form>
+  </details>
+
+  <section class="section">
+    {
+      shown.length === 0 ? (
+        <div class="empty card">
+          <h2>{total === 0 ? "No posts yet" : "Nothing matches"}</h2>
+          <p>
+            {total === 0
+              ? accounts === 0
+                ? "Add the accounts you want to learn from on the Accounts tab. MediaDock downloads them and the weekly sync fills this library. Or paste a single post now."
+                : "Your accounts are listed; posts arrive after the next MediaDock sync. Or paste a single post now."
+              : "Try another quick view or clear the filters."}
+          </p>
+          <div class="row">
+            <a class="btn primary" href="/content/paste">Paste a post</a>
+            {total === 0 && <a class="btn" href="/content/accounts">Add accounts</a>}
+          </div>
+        </div>
+      ) : (
+        <div class="cgrid">
+          {shown.map((p) => {
+            const badge = outlierBadge(p);
+            return (
+              <article class:list={["ccard", { breakout: p.is_small_breakout }]} id={`p${p.id}`}>
+                <form method="post" class="star">
+                  <input type="hidden" name="_action" value="star" />
+                  <input type="hidden" name="id" value={p.id} />
+                  <button class:list={["starbtn", { on: p.starred }]} type="submit" aria-label={p.starred ? "Remove from inspiration library" : "Save to inspiration library"} aria-pressed={p.starred ? "true" : "false"}>{p.starred ? "★" : "☆"}</button>
+                </form>
+                <div class="top">
+                  <span class="who">@{p.creator_handle}</span>
+                  {p.outlier_score !== null && <span class:list={["chip", { out: p.outlier_score >= TOP_SCORE }]}>Score {Math.round(p.outlier_score)}</span>}
+                  {p.followers !== null && <span class="chip">{fmtCount(p.followers)}</span>}
+                  {p.media_kind && <span class="chip">{kindShort(p.media_kind)}</span>}
+                  {badge && <span class:list={["chip", { go: badge.strong }]}>{badge.text}</span>}
+                </div>
+                <a class="hook" href={`/content/p/${p.id}`}>{hookOf(p)}</a>
+                <div class="row">
+                  {p.subject_matter && <span class="chip">{labelOf(SUBJECTS, p.subject_matter)}</span>}
+                  {p.product_focus && <span class="chip">{labelOf(PRODUCTS, p.product_focus)}</span>}
+                  {p.promo_type && p.promo_type !== "none" && <span class="chip soon">{labelOf(PROMOS, p.promo_type)}</span>}
+                  {p.posted_at && <span class="muted">{fmtDate(p.posted_at)}</span>}
+                </div>
+                <div class="stats">
+                  <span><b>{fmtCount(p.views) || "–"}</b>views</span>
+                  <span><b>{fmtPct(p.save_rate) || "–"}</b>saves</span>
+                  <span><b>{fmtPct(p.share_rate) || "–"}</b>shares</span>
+                  <span><b>{fmtPct(p.engagement_rate) || "–"}</b>eng.</span>
+                </div>
+              </article>
+            );
+          })}
+        </div>
+      )
+    }
+    {(page > 1 || more) && (
+      <div class="row end" style="margin-top: 14px">
+        {page > 1 && <a class="btn small" href={pageHref(page - 1)}>Previous</a>}
+        {more && <a class="btn small" href={pageHref(page + 1)}>More posts</a>}
+      </div>
+    )}
+  </section>
+</App>

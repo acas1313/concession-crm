@@ -38,6 +38,7 @@ const MACHINE_DOORS = new Set([
   "/api/import", "/api/status", "/api/facebook/watchlist", "/api/facebook/communities", "/api/facebook/found", "/api/facebook/webhook",
   "/api/linkedin/titles", "/api/linkedin/found",
   "/api/tiktok/watchlist",
+  "/api/content/accounts", "/api/content/import",
 ]);
 
 export const onRequest = defineMiddleware(async (context, next) => {

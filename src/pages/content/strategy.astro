@@ -1,0 +1,266 @@
+---
+/**
+ * Content Studio, tab 2: what's working, worked out live from the last 90 days of the library
+ * (our own posts left out), the editable brand pillars, a visual guide and the proven hook bank.
+ * Every number here is counted from saved posts; a pattern with no data says so instead of guessing.
+ */
+import App from "../../layouts/App.astro";
+import ContentTabs from "../../components/ContentTabs.astro";
+import {
+  AUDIO_TYPES, CTA_TYPES, fmtCount, fmtX, HOOK_TYPES, labelOf, LIGHTING, MEDIA_KINDS, PACING, PROMOS, STYLES, SUBJECTS, type ContentPost, type Pillar,
+} from "../../lib/content";
+import { TOP_SCORE } from "../../lib/content-score";
+import { all, batch, first, stmt } from "../../lib/db";
+import { activity } from "../../lib/opps";
+import { addDays, newId, nowIso, str, text, today } from "../../lib/util";
+
+const user = Astro.locals.user;
+let error = "";
+
+if (Astro.request.method === "POST") {
+  const form = await Astro.request.formData();
+  const action = form.get("_action");
+  const now = nowIso();
+  const pct = Math.max(0, Math.min(100, Math.round(Number(form.get("target_pct")) || 0)));
+  const name = str(form.get("name"), 80);
+  const description = text(form.get("description"), 600);
+  if (action === "add-pillar" || action === "save-pillar") {
+    if (!name || !description) error = "A pillar needs a name and a description.";
+    else if (action === "add-pillar") {
+      await batch([
+        stmt("INSERT INTO content_pillars (id, name, target_pct, description, example_angles, sort_order, updated_at) VALUES (?, ?, ?, ?, ?, 90, ?)", newId(), name, pct, description, text(form.get("example_angles"), 1000), now),
+        activity({ userId: user.id, kind: "edit", subject: `Content Studio: added pillar "${name}"` }),
+      ]);
+      return Astro.redirect("/content/strategy#pillars", 303);
+    } else {
+      const id = String(form.get("id") ?? "");
+      await batch([
+        stmt("UPDATE content_pillars SET name = ?, target_pct = ?, description = ?, example_angles = ?, updated_at = ? WHERE id = ?", name, pct, description, text(form.get("example_angles"), 1000), now, id),
+        activity({ userId: user.id, kind: "edit", subject: `Content Studio: edited pillar "${name}"` }),
+      ]);
+      return Astro.redirect(`/content/strategy#pl${id}`, 303);
+    }
+  }
+  if (action === "delete-pillar") {
+    const p = await first<Pillar>("SELECT * FROM content_pillars WHERE id = ?", String(form.get("id") ?? ""));
+    if (p) {
+      await batch([
+        stmt("DELETE FROM content_pillars WHERE id = ?", p.id),
+        activity({ userId: user.id, kind: "edit", subject: `Content Studio: removed pillar "${p.name}"` }),
+      ]);
+    }
+    return Astro.redirect("/content/strategy#pillars", 303);
+  }
+}
+
+const since = addDays(today(), -90);
+const WINDOW = `COALESCE(p.posted_at, substr(p.created_at, 1, 10)) >= ? AND COALESCE(a.is_own_brand, 0) = 0`;
+const FROM = "FROM content_posts p LEFT JOIN content_accounts a ON a.id = p.account_id";
+const totals = (await first<{ n: number; breakouts: number; scored: number }>(
+  `SELECT COUNT(*) AS n, SUM(p.is_small_breakout) AS breakouts, SUM(p.outlier_score IS NOT NULL) AS scored ${FROM} WHERE ${WINDOW}`, since,
+)) ?? { n: 0, breakouts: 0, scored: 0 };
+
+type Group = { k: string; n: number; avg: number | null; bo: number };
+/** Average outlier score and breakout count per value of one column. */
+const groupBy = (expr: string) =>
+  all<Group>(
+    `SELECT ${expr} AS k, COUNT(*) AS n, ROUND(AVG(p.outlier_score), 1) AS avg, SUM(p.is_small_breakout) AS bo
+     ${FROM} WHERE ${WINDOW} AND ${expr} IS NOT NULL GROUP BY k ORDER BY avg IS NULL, avg DESC, n DESC LIMIT 8`,
+    since,
+  );
+const hourBucket = `CASE WHEN p.posted_time IS NULL THEN NULL
+  WHEN p.posted_time < '05:00' OR p.posted_time >= '21:00' THEN 'Late night (9 PM–5 AM)'
+  WHEN p.posted_time < '11:00' THEN 'Morning (5–11 AM)' WHEN p.posted_time < '15:00' THEN 'Midday (11 AM–3 PM)' ELSE 'Evening (3–9 PM)' END`;
+const [formats, days, times, pacing, hooks, styles, audio, promos, ctas, subjects] = await Promise.all([
+  groupBy("p.media_kind"), groupBy("p.posted_dow"), groupBy(hourBucket), groupBy("p.pacing"), groupBy("p.hook_type"), groupBy("p.content_style"),
+  groupBy("p.audio_type"), groupBy("p.promo_type"), groupBy("p.cta_type"), groupBy("p.subject_matter"),
+]);
+
+// Small-account breakouts against everything else.
+const SMALL = `${WINDOW} AND p.is_small_breakout = 1`;
+const smallTop = async (col: string) =>
+  (await all<{ k: string; n: number }>(`SELECT ${col} AS k, COUNT(*) AS n ${FROM} WHERE ${SMALL} AND ${col} IS NOT NULL GROUP BY k ORDER BY n DESC LIMIT 3`, since));
+const [boKinds, boHooks, boStyles, boSubjects, boPacing] = await Promise.all([
+  smallTop("p.media_kind"), smallTop("p.hook_type"), smallTop("p.content_style"), smallTop("p.subject_matter"), smallTop("p.pacing"),
+]);
+const durations = await first<{ bo: number | null; rest: number | null }>(
+  `SELECT ROUND(AVG(CASE WHEN p.is_small_breakout = 1 THEN p.duration_sec END)) AS bo, ROUND(AVG(CASE WHEN p.is_small_breakout = 0 THEN p.duration_sec END)) AS rest
+   ${FROM} WHERE ${WINDOW}`, since,
+);
+const topBreakouts = await all<ContentPost & { followers: number | null }>(
+  `SELECT p.*, COALESCE(p.creator_followers_at_import, a.follower_count) AS followers ${FROM} WHERE ${SMALL} ORDER BY p.outlier_score DESC LIMIT 5`, since,
+);
+
+const voices = await all<{ id: string; creator_handle: string; audience_faqs: string | null; sentiment_complaints: string | null }>(
+  `SELECT p.id, p.creator_handle, p.audience_faqs, p.sentiment_complaints ${FROM}
+   WHERE ${WINDOW} AND (p.audience_faqs IS NOT NULL OR p.sentiment_complaints IS NOT NULL) ORDER BY p.outlier_score DESC LIMIT 8`, since,
+);
+
+// Proven hooks and the look of the top-scoring posts, any date.
+const hookBank = await all<{ id: string; creator_handle: string; hook: string; outlier_score: number; hook_type: string | null }>(
+  `SELECT p.id, p.creator_handle, COALESCE(p.hook_text, p.caption) AS hook, p.outlier_score, p.hook_type ${FROM}
+   WHERE p.outlier_score >= ${TOP_SCORE} AND COALESCE(a.is_own_brand, 0) = 0 AND COALESCE(p.hook_text, p.caption) IS NOT NULL ORDER BY p.outlier_score DESC LIMIT 20`,
+);
+const lightingTop = await all<{ k: string; n: number }>(`SELECT p.visual_lighting AS k, COUNT(*) AS n ${FROM} WHERE p.outlier_score >= ${TOP_SCORE} AND p.visual_lighting IS NOT NULL GROUP BY k ORDER BY n DESC LIMIT 4`);
+const visualNotes = await all<{ id: string; creator_handle: string; colors: string | null; type: string | null; angles: string | null }>(
+  `SELECT p.id, p.creator_handle, p.visual_colors AS colors, p.visual_typography AS type, p.camera_angles AS angles ${FROM}
+   WHERE p.outlier_score >= ${TOP_SCORE} AND (p.visual_colors IS NOT NULL OR p.visual_typography IS NOT NULL OR p.camera_angles IS NOT NULL) ORDER BY p.outlier_score DESC LIMIT 6`,
+);
+
+const pillars = await all<Pillar>("SELECT * FROM content_pillars ORDER BY sort_order, name");
+const pillarTotal = pillars.reduce((s, p) => s + p.target_pct, 0);
+
+const cards: { title: string; rows: Group[]; label: (k: string) => string }[] = [
+  { title: "Formats", rows: formats, label: (k) => labelOf(MEDIA_KINDS, k) },
+  { title: "Days", rows: days, label: (k) => k },
+  { title: "Times (New York)", rows: times, label: (k) => k },
+  { title: "Subjects", rows: subjects, label: (k) => labelOf(SUBJECTS, k) },
+  { title: "Hook types", rows: hooks, label: (k) => labelOf(HOOK_TYPES, k) },
+  { title: "Styles", rows: styles, label: (k) => labelOf(STYLES, k) },
+  { title: "Pacing", rows: pacing, label: (k) => labelOf(PACING, k) },
+  { title: "Audio", rows: audio, label: (k) => labelOf(AUDIO_TYPES, k) },
+  { title: "Promotions", rows: promos, label: (k) => labelOf(PROMOS, k) },
+  { title: "Calls to action", rows: ctas, label: (k) => labelOf(CTA_TYPES, k) },
+];
+const firstLine = (s: string) => s.split("\n").find((l) => l.trim())?.slice(0, 160) ?? s.slice(0, 160);
+const joinTop = (rows: { k: string; n: number }[], list: readonly { id: string; label: string }[]) => rows.map((r) => `${labelOf(list, r.k)} (${r.n})`).join(", ");
+---
+
+<App title="Strategy" nav="content">
+  <header class="head">
+    <div class="titles">
+      <h1>Strategy</h1>
+      <p class="sub">Counted from {totals.n} {totals.n === 1 ? "post" : "posts"} saved in the last 90 days. Our own posts are left out.</p>
+    </div>
+  </header>
+  <ContentTabs on="strategy" />
+  {error && <p class="flash bad">{error}</p>}
+
+  <section class="section">
+    <h2 class="fresh">Small-account breakouts <span class="count">{totals.breakouts ?? 0}</span></h2>
+    {!totals.breakouts ? (
+      <div class="card hint">No breakouts yet: a breakout is a post from an account under 50K followers with at least 5× its follower count in views. They show here as the library fills (follower counts are needed).</div>
+    ) : (
+      <div class="card">
+        <dl class="facts">
+          {boKinds.length > 0 && <><dt>Formats</dt><dd>{joinTop(boKinds, MEDIA_KINDS)}</dd></>}
+          {boSubjects.length > 0 && <><dt>Subjects</dt><dd>{joinTop(boSubjects, SUBJECTS)}</dd></>}
+          {boHooks.length > 0 && <><dt>Hooks</dt><dd>{joinTop(boHooks, HOOK_TYPES)}</dd></>}
+          {boStyles.length > 0 && <><dt>Styles</dt><dd>{joinTop(boStyles, STYLES)}</dd></>}
+          {boPacing.length > 0 && <><dt>Pacing</dt><dd>{joinTop(boPacing, PACING)}</dd></>}
+          {durations?.bo != null && <><dt>Length</dt><dd>{durations.bo}s on average{durations.rest != null && ` (others: ${durations.rest}s)`}</dd></>}
+        </dl>
+        <ul class="list" style="margin-top: 12px; box-shadow: none; background: var(--sunk)">
+          {topBreakouts.map((p) => (
+            <li><a class="rowlink" href={`/content/p/${p.id}`}><span class="grow"><span class="t">@{p.creator_handle} · {fmtCount(p.followers)} followers</span><br /><span class="s">{firstLine(p.hook_text ?? p.caption ?? "")}</span></span><span class="end"><span class="chip out">{fmtX(p.views_to_followers)}</span></span></a></li>
+          ))}
+        </ul>
+      </div>
+    )}
+  </section>
+
+  <section class="section">
+    <h2>What's working</h2>
+    <p class="hint" style="margin-bottom: 9px">Bar and bold number: average score out of 100. Last number: how many posts.</p>
+    {totals.scored === 0 ? (
+      <div class="card hint">Nothing to count yet. Patterns appear once posts have scores, and tags (from the weekly sync, “Extract creative structure”, or typed on a post).</div>
+    ) : (
+      <div class="cols2">
+        {cards.map((c) => {
+          const max = Math.max(...c.rows.map((r) => r.avg ?? 0), 0.01);
+          return (
+            <div class="card">
+              <h3 class="label">{c.title}</h3>
+              {c.rows.length === 0 ? <p class="hint">No posts tagged yet.</p> : (
+                <ul class="insight">
+                  {c.rows.map((r) => (
+                    <li><span class="k">{c.label(r.k)}</span><span class="bar"><i style={`width: ${Math.round(((r.avg ?? 0) / max) * 100)}%`}></i></span><span class="v">{r.avg ?? "–"}</span><span class="muted num">{r.n}</span></li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          );
+        })}
+      </div>
+    )}
+  </section>
+
+  {voices.length > 0 && (
+    <section class="section">
+      <h2>What audiences ask and complain about</h2>
+      <p class="hint" style="margin-bottom: 9px">From comments saved on posts. Each question or complaint is a hook we can answer.</p>
+      <div class="stack">
+        {voices.map((x) => (
+          <a class="card" href={`/content/p/${x.id}`} style="color: inherit">
+            <b>@{x.creator_handle}</b>
+            {x.audience_faqs && <p class="out-text"><span class="muted">Questions: </span>{x.audience_faqs}</p>}
+            {x.sentiment_complaints && <p class="out-text"><span class="muted">Complaints: </span>{x.sentiment_complaints}</p>}
+          </a>
+        ))}
+      </div>
+    </section>
+  )}
+
+  <section class="section" id="pillars">
+    <h2>Brand pillars <span class:list={["count", { warn: pillarTotal !== 100 }]}>{pillarTotal}%</span></h2>
+    {pillarTotal !== 100 && <p class="warn" style="margin-bottom: 8px">The targets add up to {pillarTotal}%, not 100%.</p>}
+    {pillars.map((p) => (
+      <details class="fold" id={`pl${p.id}`}>
+        <summary><span class="grow">{p.name}<br /><span class="muted" style="font-weight: 400; font-size: 14px">{p.description}</span></span><span class="chip go">{p.target_pct}%</span></summary>
+        <form method="post" class="inner form">
+          <input type="hidden" name="_action" value="save-pillar" /><input type="hidden" name="id" value={p.id} />
+          <div class="grid2 stack-phone">
+            <label class="field"><span>Name</span><input type="text" name="name" value={p.name} required /></label>
+            <label class="field"><span>Share of posts (%)</span><input type="number" min="0" max="100" name="target_pct" value={p.target_pct} /></label>
+          </div>
+          <label class="field"><span>What it is</span><textarea name="description" rows="2" required>{p.description}</textarea></label>
+          <label class="field"><span>Example angles</span><textarea name="example_angles" rows="2">{p.example_angles ?? ""}</textarea></label>
+          <div class="row end">
+            <button class="btn danger small" type="submit" name="_action" value="delete-pillar" formnovalidate>Remove</button>
+            <button class="btn primary small" type="submit">Save</button>
+          </div>
+        </form>
+      </details>
+    ))}
+    <details class="fold">
+      <summary>+ Add a pillar</summary>
+      <form method="post" class="inner form">
+        <input type="hidden" name="_action" value="add-pillar" />
+        <div class="grid2 stack-phone">
+          <label class="field"><span>Name</span><input type="text" name="name" required /></label>
+          <label class="field"><span>Share of posts (%)</span><input type="number" min="0" max="100" name="target_pct" value="10" /></label>
+        </div>
+        <label class="field"><span>What it is</span><textarea name="description" rows="2" required></textarea></label>
+        <label class="field"><span>Example angles</span><textarea name="example_angles" rows="2"></textarea></label>
+        <div class="row end"><button class="btn primary small" type="submit">Add</button></div>
+      </form>
+    </details>
+  </section>
+
+  <section class="section">
+    <h2>Visual guide <span class="muted">from posts scoring 65 or more</span></h2>
+    {lightingTop.length === 0 && visualNotes.length === 0 ? (
+      <div class="card hint">No looks recorded yet. Lighting, colors and angles come from “Extract creative structure” or from tagging a post.</div>
+    ) : (
+      <div class="card">
+        {lightingTop.length > 0 && <p><span class="muted">Lighting: </span>{joinTop(lightingTop, LIGHTING)}</p>}
+        <ul class="insight" style="margin-top: 8px">
+          {visualNotes.map((x) => <li><a href={`/content/p/${x.id}`}>@{x.creator_handle}</a> <span>{[x.colors, x.type, x.angles].filter(Boolean).join(" · ")}</span></li>)}
+        </ul>
+      </div>
+    )}
+  </section>
+
+  <section class="section">
+    <h2>Proven hook bank <span class="count">{hookBank.length}</span></h2>
+    {hookBank.length === 0 ? (
+      <div class="card hint">Hooks from posts with an outlier score of 3 or more collect here.</div>
+    ) : (
+      <ul class="list">
+        {hookBank.map((h) => (
+          <li><a class="rowlink" href={`/content/p/${h.id}`}><span class="grow"><span class="t">“{firstLine(h.hook)}”</span><br /><span class="s">@{h.creator_handle}{h.hook_type && ` · ${labelOf(HOOK_TYPES, h.hook_type)}`}</span></span><span class="end"><span class="chip out">{Math.round(h.outlier_score)}</span></span></a></li>
+        ))}
+      </ul>
+    )}
+  </section>
+</App>

@@ -1,0 +1,370 @@
+---
+/**
+ * Content Studio, tab 3: the production queue and posting roadmaps.
+ * One list holds both: ideas sent from a library post (roadmap_id NULL) and slots made by the roadmap
+ * generator. Each moves Idea → To film → Filmed → Ready → Posted. A posted item's own numbers feed
+ * "Compare with my posts".
+ *
+ * The generator spreads posts over the pillars by their target share, tilted by the goal, picks days
+ * from what's working in the library (a plain Thu–Sun default when there's no data yet, and it says so),
+ * and links breakout posts to learn from. With the AI on, one call drafts a title, hook, caption and CTA per slot.
+ */
+import App from "../../layouts/App.astro";
+import ContentTabs from "../../components/ContentTabs.astro";
+import { aiConfigured } from "../../lib/ai";
+import {
+  fmtX, GOALS, labelOf, MEDIA_KINDS, parseList, pick, STATUS_IDS, STATUSES, type ContentPost, type Pillar, type RoadmapItem,
+} from "../../lib/content";
+import { draftRoadmap, type Slot } from "../../lib/content-ai";
+import { TOP_SCORE } from "../../lib/content-score";
+import { all, batch, first, stmt } from "../../lib/db";
+import { activity } from "../../lib/opps";
+import { addDays, fmtDate, newId, nowIso, num, str, text, today } from "../../lib/util";
+
+const user = Astro.locals.user;
+let error = "";
+let flash = Astro.url.searchParams.get("added") ? "Added to the production queue." : (Astro.url.searchParams.get("flash") ?? "");
+const PLATFORM_CHOICES = [
+  { id: "both", label: "TikTok + Instagram" },
+  { id: "tiktok", label: "TikTok" },
+  { id: "instagram", label: "Instagram" },
+];
+const DOW = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const DEFAULT_DAYS = ["Fri", "Sat", "Thu", "Sun", "Tue", "Wed", "Mon"];
+/** Which pillar each goal leans on. */
+const GOAL_TILT: Record<string, string> = {
+  festival_blitz: "pillar-energy", local_popup: "pillar-local", catering_wedding: "pillar-catering", brand_launch: "pillar-bts", promo_collab: "pillar-local",
+};
+/** How to find library posts that fit a pillar. */
+const PILLAR_MATCH: Record<string, string> = {
+  "pillar-sensory": "p.product_focus IN ('new_american', 'pizza', 'slushy', 'combo') OR p.content_style = 'asmr_sensory'",
+  "pillar-energy": "p.subject_matter = 'events_festivals' OR p.product_focus = 'crowd_event' OR p.hook_type = 'festival_energy'",
+  "pillar-bts": "p.content_style = 'bts_vlog' OR p.subject_matter IN ('trailer_setup', 'storytelling') OR p.hook_type = 'numbers_transparency'",
+  "pillar-local": "p.subject_matter = 'local_promo' OR p.hook_type = 'local_callout'",
+  "pillar-catering": "p.subject_matter = 'catering_wedding' OR p.product_focus = 'catering_wedding'",
+};
+
+/** Splits `total` posts across pillars by target %, largest remainder first. */
+function spread(pillars: Pillar[], total: number, tilt: string | undefined): Pillar[] {
+  const weights = pillars.map((p) => p.target_pct * (p.id === tilt ? 2 : 1));
+  const sum = weights.reduce((a, b) => a + b, 0) || 1;
+  const exact = weights.map((w) => (w / sum) * total);
+  const counts = exact.map(Math.floor);
+  const order = exact.map((e, i) => [e - Math.floor(e), i] as const).sort((a, b) => b[0] - a[0]);
+  for (let k = 0; counts.reduce((a, b) => a + b, 0) < total; k++) counts[order[k % order.length]![1]]! += 1;
+  // Interleave so the same pillar doesn't run three days straight.
+  const out: Pillar[] = [];
+  while (out.length < total) for (let i = 0; i < pillars.length; i++) if (counts[i]! > 0) (counts[i]! -= 1, out.push(pillars[i]!));
+  return out;
+}
+
+if (Astro.request.method === "POST") {
+  const form = await Astro.request.formData();
+  const action = String(form.get("_action") ?? "");
+  const now = nowIso();
+
+  if (action === "generate") {
+    const goal = pick(GOALS, form.get("goal")) ?? "steady_growth";
+    const weeks = [2, 4].includes(Number(form.get("weeks"))) ? Number(form.get("weeks")) : 2;
+    const ppw = Math.max(1, Math.min(14, Math.round(Number(form.get("posts_per_week")) || 4)));
+    const platforms = PLATFORM_CHOICES.some((p) => p.id === form.get("platforms")) ? String(form.get("platforms")) : "both";
+    const start = /^\d{4}-\d{2}-\d{2}$/.test(String(form.get("start"))) ? String(form.get("start")) : today();
+    const pillars = await all<Pillar>("SELECT * FROM content_pillars WHERE target_pct > 0 ORDER BY sort_order");
+    if (!pillars.length) error = "Add at least one brand pillar with a share above 0% on the Strategy tab first.";
+    else {
+      // Days and time from the library, when it has enough to say.
+      const dayRows = await all<{ k: string; avg: number; n: number }>(
+        `SELECT posted_dow AS k, AVG(outlier_score) AS avg, COUNT(*) AS n FROM content_posts WHERE posted_dow IS NOT NULL AND outlier_score IS NOT NULL GROUP BY k HAVING n >= 2 ORDER BY avg DESC`,
+      );
+      const fromData = dayRows.length >= Math.min(ppw, 3);
+      const bestDays = [...new Set([...(fromData ? dayRows.map((d) => d.k) : []), ...DEFAULT_DAYS])].slice(0, Math.min(ppw, 7));
+      const hour = await first<{ h: string; n: number }>(
+        "SELECT substr(posted_time, 1, 2) AS h, COUNT(*) AS n FROM content_posts WHERE posted_time IS NOT NULL AND outlier_score >= ? GROUP BY h ORDER BY n DESC LIMIT 1",
+        TOP_SCORE,
+      );
+      const time = hour && hour.n >= 2 ? `${hour.h}:00` : null;
+      // Dates: each week, the chosen weekdays; more than 7 a week doubles up on the best days.
+      const dates: string[] = [];
+      for (let w = 0; w < weeks; w++) {
+        const week: string[] = [];
+        for (let d = 0; d < 7; d++) {
+          const date = addDays(start, w * 7 + d);
+          if (bestDays.includes(DOW[new Date(`${date}T12:00:00Z`).getUTCDay()]!)) week.push(date);
+        }
+        for (let i = 0; i < ppw; i++) dates.push(week[i % week.length]!);
+      }
+      dates.sort();
+      const plan = spread(pillars, dates.length, GOAL_TILT[goal]);
+      const used = new Set<string>();
+      const slots: Slot[] = [];
+      for (const [i, pillar] of plan.entries()) {
+        const match = PILLAR_MATCH[pillar.id];
+        const candidates = await all<ContentPost>(
+          `SELECT p.* FROM content_posts p LEFT JOIN content_accounts a ON a.id = p.account_id
+           WHERE COALESCE(a.is_own_brand, 0) = 0 AND p.outlier_score IS NOT NULL ${match ? `AND (${match})` : ""}
+           ORDER BY p.outlier_score DESC LIMIT 12`,
+        );
+        const picks = candidates.filter((c) => !used.has(c.id)).slice(0, 2);
+        for (const c of picks) used.add(c.id);
+        slots.push({ pillar, date: dates[i]!, time, inspiration: picks.map((c) => ({ id: c.id, hook: c.hook_text, caption: c.caption, handle: c.creator_handle })) });
+      }
+      const drafts = await draftRoadmap(goal, slots);
+      const roadmapId = newId();
+      const title = str(form.get("title"), 120) ?? `${labelOf(GOALS, goal)} · ${fmtDate(start)}`;
+      const promo = goal === "promo_collab" ? "giveaway" : "none";
+      const statements: D1PreparedStatement[] = [
+        stmt("INSERT INTO content_roadmaps (id, title, goal, posts_per_week, weeks, platforms, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", roadmapId, title, goal, ppw, weeks, platforms, user.id, now),
+      ];
+      const seen = new Map<string, number>();
+      for (const [i, s] of slots.entries()) {
+        const d = drafts?.[i];
+        // Without AI drafts, each repeat of a pillar takes its next example angle.
+        const angles = (s.pillar.example_angles ?? "").split(/[,.]/).map((x) => x.trim()).filter(Boolean);
+        const nth = seen.get(s.pillar.id) ?? 0;
+        seen.set(s.pillar.id, nth + 1);
+        const angle = angles.length ? angles[nth % angles.length] : null;
+        statements.push(
+          stmt(
+            `INSERT INTO content_roadmap_items (id, roadmap_id, target_date, target_time, platform, media_kind, pillar_id, title, promo_type, hook_draft, caption_draft,
+               cta_draft, shot_list, inspiration_post_ids, status, owner_id, sort_order, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'idea', ?, ?, ?, ?)`,
+            newId(), roadmapId, s.date, s.time, platforms, platforms === "instagram" ? "reel" : "tiktok_video", s.pillar.id,
+            str(d?.title, 160) ?? `${s.pillar.name}${angle ? `: ${angle}` : ""}`, promo, str(d?.hook, 500), text(d?.caption, 2200), str(d?.cta, 300), text(d?.shots, 2000),
+            JSON.stringify(s.inspiration.map((x) => x.id)), user.id, i * 10, now, now,
+          ),
+        );
+      }
+      statements.push(activity({ userId: user.id, kind: "edit", subject: `Content Studio: made roadmap "${title}" (${slots.length} posts)` }));
+      await batch(statements);
+      const msg = `Roadmap made: ${slots.length} posts.${fromData ? "" : " Days are a Thu–Sun default until the library has enough dated posts."}${drafts ? " Hooks and captions drafted by AI: edit freely." : aiConfigured() ? " The AI couldn't draft this time; titles come from the pillars." : ""}`;
+      return Astro.redirect(`/content/roadmap?flash=${encodeURIComponent(msg)}&plan=${roadmapId}`, 303);
+    }
+  }
+
+  if (action === "delete-roadmap") {
+    const r = await first<{ id: string; title: string }>("SELECT id, title FROM content_roadmaps WHERE id = ?", String(form.get("id") ?? ""));
+    if (r) {
+      await batch([
+        stmt("DELETE FROM content_roadmaps WHERE id = ?", r.id),
+        activity({ userId: user.id, kind: "edit", subject: `Content Studio: removed roadmap "${r.title}" and its posts` }),
+      ]);
+    }
+    return Astro.redirect("/content/roadmap", 303);
+  }
+
+  const item = await first<RoadmapItem>("SELECT * FROM content_roadmap_items WHERE id = ?", String(form.get("id") ?? ""));
+  if (item) {
+    const back = `/content/roadmap${Astro.url.search}#q${item.id}`;
+    if (action === "status") {
+      const status = pick(STATUSES, form.get("status")) ?? item.status;
+      await batch([
+        stmt("UPDATE content_roadmap_items SET status = ?, updated_at = ? WHERE id = ?", status, now, item.id),
+        activity({ userId: user.id, kind: "stage", subject: `Content Studio: "${item.title}" → ${labelOf(STATUSES, status)}` }),
+      ]);
+      return Astro.redirect(back, 303);
+    }
+    if (action === "save") {
+      const date = String(form.get("target_date") ?? "");
+      const time = String(form.get("target_time") ?? "");
+      const pillar = String(form.get("pillar_id") ?? "");
+      const count = (k: string) => {
+        const v = num(form.get(k));
+        return v !== null && v >= 0 ? Math.round(v) : null;
+      };
+      await batch([
+        stmt(
+          `UPDATE content_roadmap_items SET title = ?, target_date = ?, target_time = ?, platform = ?, media_kind = ?, pillar_id = ?, hook_draft = ?, script_draft = ?,
+             storyboard_draft = ?, shot_list = ?, caption_draft = ?, cta_draft = ?, hashtags = ?, audio_cue = ?, visual_cue = ?, published_url = ?,
+             own_views = ?, own_likes = ?, own_saves = ?, updated_at = ? WHERE id = ?`,
+          str(form.get("title"), 160) ?? item.title, /^\d{4}-\d{2}-\d{2}$/.test(date) ? date : null, /^\d{2}:\d{2}$/.test(time) ? time : null,
+          PLATFORM_CHOICES.some((p) => p.id === form.get("platform")) ? String(form.get("platform")) : item.platform, pick(MEDIA_KINDS, form.get("media_kind")),
+          pillar ? pillar : null, str(form.get("hook_draft"), 500), text(form.get("script_draft"), 10_000), text(form.get("storyboard_draft"), 10_000),
+          text(form.get("shot_list"), 5000), text(form.get("caption_draft"), 2200), str(form.get("cta_draft"), 300), str(form.get("hashtags"), 500),
+          str(form.get("audio_cue"), 200), str(form.get("visual_cue"), 200), str(form.get("published_url"), 600),
+          count("own_views"), count("own_likes"), count("own_saves"), now, item.id,
+        ),
+        activity({ userId: user.id, kind: "edit", subject: `Content Studio: edited queue item "${item.title}"` }),
+      ]);
+      return Astro.redirect(back, 303);
+    }
+    if (action === "delete") {
+      await batch([
+        stmt("DELETE FROM content_roadmap_items WHERE id = ?", item.id),
+        activity({ userId: user.id, kind: "edit", subject: `Content Studio: removed queue item "${item.title}"` }),
+      ]);
+      return Astro.redirect("/content/roadmap", 303);
+    }
+  }
+}
+
+const view = Astro.url.searchParams.get("view") ?? "active";
+const plan = Astro.url.searchParams.get("plan") ?? "";
+const statusWhere = view === "posted" ? "i.status = 'posted'" : view === "skipped" ? "i.status = 'skipped'" : view === "all" ? "1 = 1" : "i.status NOT IN ('posted', 'skipped')";
+const items = await all<RoadmapItem & { pillar_name: string | null; roadmap_title: string | null }>(
+  `SELECT i.*, pl.name AS pillar_name, r.title AS roadmap_title FROM content_roadmap_items i
+   LEFT JOIN content_pillars pl ON pl.id = i.pillar_id LEFT JOIN content_roadmaps r ON r.id = i.roadmap_id
+   WHERE ${statusWhere} ${plan ? "AND i.roadmap_id = ?" : ""}
+   ORDER BY i.target_date IS NULL, i.target_date, i.sort_order, i.created_at`,
+  ...(plan ? [plan] : []),
+);
+const counts = Object.fromEntries((await all<{ status: string; n: number }>("SELECT status, COUNT(*) AS n FROM content_roadmap_items GROUP BY status")).map((r) => [r.status, r.n]));
+const activeCount = ["idea", "to_film", "filmed", "ready"].reduce((s, k) => s + (counts[k] ?? 0), 0);
+const roadmaps = await all<{ id: string; title: string; goal: string; weeks: number; posts_per_week: number; n: number; posted: number }>(
+  `SELECT r.*, (SELECT COUNT(*) FROM content_roadmap_items i WHERE i.roadmap_id = r.id) AS n,
+     (SELECT COUNT(*) FROM content_roadmap_items i WHERE i.roadmap_id = r.id AND i.status = 'posted') AS posted
+   FROM content_roadmaps r ORDER BY r.created_at DESC LIMIT 20`,
+);
+const pillars = await all<Pillar>("SELECT * FROM content_pillars ORDER BY sort_order, name");
+const inspIds = [...new Set(items.flatMap((i) => parseList(i.inspiration_post_ids)))];
+const insp = inspIds.length
+  ? Object.fromEntries(
+      (await all<{ id: string; creator_handle: string; views_to_followers: number | null }>(
+        `SELECT id, creator_handle, views_to_followers FROM content_posts WHERE id IN (${inspIds.map(() => "?").join(",")})`, ...inspIds,
+      )).map((p) => [p.id, p]),
+    )
+  : {};
+const nextMonday = (() => {
+  const t = today();
+  const dow = new Date(`${t}T12:00:00Z`).getUTCDay();
+  return addDays(t, ((8 - dow) % 7) || 7);
+})();
+const viewHref = (v: string) => `/content/roadmap?view=${v}${plan ? `&plan=${plan}` : ""}`;
+const statusChip = (s: string) => (s === "posted" ? "ok" : s === "ready" ? "go" : s === "to_film" || s === "filmed" ? "soon" : "");
+---
+
+<App title="Queue & roadmap" nav="content">
+  <header class="head">
+    <div class="titles">
+      <h1>Queue & roadmap</h1>
+      <p class="sub">Ideas to film, and a posting plan. Idea → To film → Filmed → Ready → Posted.</p>
+    </div>
+  </header>
+  <ContentTabs on="roadmap" />
+  {error && <p class="flash bad">{error}</p>}
+  {flash && <p class="flash">{flash}</p>}
+
+  <details class="fold" open={roadmaps.length === 0 && items.length === 0 ? true : undefined}>
+    <summary>Make a 2- or 4-week posting roadmap</summary>
+    <form method="post" class="inner form" data-busy>
+      <input type="hidden" name="_action" value="generate" />
+      <div class="grid2 stack-phone">
+        <label class="field"><span>Goal</span><select name="goal">{GOALS.map((g) => <option value={g.id}>{g.label}</option>)}</select></label>
+        <label class="field"><span>Starts</span><input type="date" name="start" value={nextMonday} /></label>
+      </div>
+      <div class="grid3">
+        <label class="field"><span>Weeks</span><select name="weeks"><option value="2">2 weeks</option><option value="4">4 weeks</option></select></label>
+        <label class="field"><span>Posts a week</span><input type="number" min="1" max="14" name="posts_per_week" value="4" /></label>
+        <label class="field"><span>Where</span><select name="platforms">{PLATFORM_CHOICES.map((p) => <option value={p.id}>{p.label}</option>)}</select></label>
+      </div>
+      <label class="field"><span>Name <small>(optional)</small></span><input type="text" name="title" placeholder="e.g. Spring festival run" /></label>
+      <p class="hint">Posts are spread over your brand pillars, days come from what's working in the library, and each post links breakout posts to learn from.{aiConfigured() ? " The AI drafts a hook, caption and call to action for each (one AI use)." : ""}</p>
+      <div class="row end"><button class="btn primary" type="submit">Make roadmap</button></div>
+    </form>
+  </details>
+
+  {roadmaps.length > 0 && (
+    <section class="section">
+      <h2>Roadmaps</h2>
+      <ul class="list">
+        {roadmaps.map((r) => (
+          <li class="rowitem">
+            <a class="grow" href={`/content/roadmap?view=all&plan=${r.id}`}><span class="t">{r.title}</span><br /><span class="s">{labelOf(GOALS, r.goal)} · {r.weeks} weeks · {r.posted} of {r.n} posted</span></a>
+            <form method="post" class="end"><input type="hidden" name="_action" value="delete-roadmap" /><input type="hidden" name="id" value={r.id} /><button class="btn small danger" type="submit">Remove</button></form>
+          </li>
+        ))}
+      </ul>
+    </section>
+  )}
+
+  <section class="section" id="queue">
+    <h2>{plan ? (roadmaps.find((r) => r.id === plan)?.title ?? "Roadmap") : "Production queue"} {plan && <a href="/content/roadmap" class="muted">· show everything</a>}</h2>
+    <nav class="seg" aria-label="Show">
+      <a href={viewHref("active")} class:list={[{ on: view === "active" }]}>In progress {activeCount}</a>
+      <a href={viewHref("posted")} class:list={[{ on: view === "posted" }]}>Posted {counts.posted ?? 0}</a>
+      <a href={viewHref("all")} class:list={[{ on: view === "all" }]}>All</a>
+    </nav>
+    {items.length === 0 ? (
+      <div class="empty card"><h2>Nothing here</h2><p>Tap “+ Add to production queue” on any post in the <a href="/content">Library</a>, or make a roadmap above.</p></div>
+    ) : (
+      <div class="stack">
+        {items.map((i) => (
+          <details class="fold qcard" id={`q${i.id}`}>
+            <summary>
+              <span class="grow" style="min-width: 0">
+                <span class="t">{i.title}</span><br />
+                <span class="row" style="gap: 5px; margin-top: 4px">
+                  <span class:list={["chip", statusChip(i.status)]}>{labelOf(STATUSES, i.status)}</span>
+                  {i.target_date && <span class="chip">{fmtDate(i.target_date)}{i.target_time && ` ${i.target_time}`}</span>}
+                  <span class="chip">{PLATFORM_CHOICES.find((p) => p.id === i.platform)?.label ?? i.platform}</span>
+                  {i.pillar_name && <span class="chip go">{i.pillar_name}</span>}
+                  {i.script_draft && <span class="chip">Script</span>}
+                  {i.shot_list && <span class="chip">Shot list</span>}
+                </span>
+              </span>
+            </summary>
+            <div class="inner form">
+              <form method="post" class="statusflow" aria-label="Status">
+                <input type="hidden" name="_action" value="status" /><input type="hidden" name="id" value={i.id} />
+                {STATUS_IDS.map((s) => <button type="submit" name="status" value={s} class:list={[{ on: i.status === s }]}>{labelOf(STATUSES, s)}</button>)}
+              </form>
+              {parseList(i.inspiration_post_ids).length > 0 && (
+                <p class="hint">Inspired by {parseList(i.inspiration_post_ids).map((pid, n) => {
+                  const p = insp[pid];
+                  return p ? <>{n > 0 && ", "}<a href={`/content/p/${pid}`}>@{p.creator_handle}{p.views_to_followers !== null && ` (${fmtX(p.views_to_followers)})`}</a></> : null;
+                })}</p>
+              )}
+              <form method="post" class="form">
+                <input type="hidden" name="_action" value="save" /><input type="hidden" name="id" value={i.id} />
+                <label class="field"><span>Title</span><input type="text" name="title" value={i.title} required /></label>
+                <div class="grid3">
+                  <label class="field"><span>Date</span><input type="date" name="target_date" value={i.target_date ?? ""} /></label>
+                  <label class="field"><span>Time</span><input type="text" name="target_time" value={i.target_time ?? ""} placeholder="18:00" pattern="\d{2}:\d{2}" /></label>
+                  <label class="field"><span>Where</span><select name="platform">{PLATFORM_CHOICES.map((p) => <option value={p.id} selected={i.platform === p.id}>{p.label}</option>)}</select></label>
+                  <label class="field"><span>Format</span><select name="media_kind"><option value="">Unknown</option>{MEDIA_KINDS.map((k) => <option value={k.id} selected={i.media_kind === k.id}>{k.label}</option>)}</select></label>
+                  <label class="field"><span>Pillar</span><select name="pillar_id"><option value="">None</option>{pillars.map((p) => <option value={p.id} selected={i.pillar_id === p.id}>{p.name}</option>)}</select></label>
+                </div>
+                <label class="field"><span>Hook</span><input type="text" name="hook_draft" value={i.hook_draft ?? ""} /></label>
+                <label class="field"><span>Script</span><textarea name="script_draft" rows="4">{i.script_draft ?? ""}</textarea></label>
+                <label class="field"><span>Storyboard</span><textarea name="storyboard_draft" rows="4">{i.storyboard_draft ?? ""}</textarea></label>
+                <label class="field"><span>Shot list</span><textarea name="shot_list" rows="4">{i.shot_list ?? ""}</textarea></label>
+                <label class="field"><span>Caption</span><textarea name="caption_draft" rows="3">{i.caption_draft ?? ""}</textarea></label>
+                <div class="grid2 stack-phone">
+                  <label class="field"><span>Call to action</span><input type="text" name="cta_draft" value={i.cta_draft ?? ""} /></label>
+                  <label class="field"><span>Hashtags</span><input type="text" name="hashtags" value={i.hashtags ?? ""} /></label>
+                  <label class="field"><span>Audio idea</span><input type="text" name="audio_cue" value={i.audio_cue ?? ""} /></label>
+                  <label class="field"><span>Look</span><input type="text" name="visual_cue" value={i.visual_cue ?? ""} /></label>
+                </div>
+                <details class="fold" open={i.status === "posted" ? true : undefined}>
+                  <summary>After posting: link and numbers</summary>
+                  <div class="inner form">
+                    <label class="field"><span>Link to our post</span><input type="url" name="published_url" value={i.published_url ?? ""} /></label>
+                    <div class="grid3">
+                      <label class="field"><span>Views</span><input type="number" min="0" name="own_views" value={i.own_views ?? ""} /></label>
+                      <label class="field"><span>Likes</span><input type="number" min="0" name="own_likes" value={i.own_likes ?? ""} /></label>
+                      <label class="field"><span>Saves</span><input type="number" min="0" name="own_saves" value={i.own_saves ?? ""} /></label>
+                    </div>
+                  </div>
+                </details>
+                <div class="row end">
+                  <button class="btn danger small" type="submit" name="_action" value="delete" formnovalidate>Remove</button>
+                  <button class="btn primary small" type="submit">Save</button>
+                </div>
+              </form>
+            </div>
+          </details>
+        ))}
+      </div>
+    )}
+  </section>
+</App>
+
+<script>
+  for (const form of document.querySelectorAll<HTMLFormElement>("form[data-busy]")) {
+    form.addEventListener("submit", () => {
+      requestAnimationFrame(() => {
+        const btn = form.querySelector<HTMLButtonElement>("button[type=submit]");
+        if (btn) (btn.disabled = true), (btn.textContent = "Making it… up to a minute");
+      });
+    });
+  }
+</script>

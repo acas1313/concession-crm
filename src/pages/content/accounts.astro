@@ -1,0 +1,254 @@
+---
+/**
+ * Content Studio, tab 4: the accounts we study, with size tier, growth and the "Also track for leads" switch.
+ * Turning that switch on for a TikTok account also puts it on the TikTok lead watch list (one MediaDock
+ * download feeds both). Instagram accounts for leads still live in the scraper's targets.txt; the switch
+ * is passed to the scraper through GET /api/content/accounts.
+ */
+import App from "../../layouts/App.astro";
+import ContentTabs from "../../components/ContentTabs.astro";
+import {
+  CATEGORIES, CATEGORY_IDS, classifyContentUrl, cleanContentHandle, fmtCount, fmtPct, fmtX, getAccount, labelOf, listAccounts, PLATFORMS, pick,
+  profileUrl, recomputeAccounts, sizeTier, TIERS,
+} from "../../lib/content";
+import { batch, first, stmt } from "../../lib/db";
+import { activity } from "../../lib/opps";
+import { addWatch } from "../../lib/tiktok";
+import { fmtDate, newId, nowIso, text } from "../../lib/util";
+
+const user = Astro.locals.user;
+let error = "";
+let flash = "";
+const count = (raw: FormDataEntryValue | null) => {
+  const s = String(raw ?? "").trim().replace(/,/g, "");
+  const m = s.match(/^(\d+(?:\.\d+)?)\s*([kKmM])?$/);
+  if (!m) return null;
+  return Math.round(Number(m[1]) * (m[2] ? (m[2].toLowerCase() === "k" ? 1e3 : 1e6) : 1));
+};
+/** The TikTok lead watch list's role for a content category. */
+const ttRole = (category: string) =>
+  category.startsWith("competitor") || category === "food_truck_general" ? "competitor_truck" : category === "festival_rave" ? "festival" : "local_creator";
+
+async function crossToLeads(platform: string, handle: string, category: string): Promise<string> {
+  if (platform !== "tiktok") return " Instagram lead accounts are listed in the scraper's targets.txt; the weekly sync reads this switch from the CRM.";
+  const r = await addWatch([{ kind: "account", value: handle, role: ttRole(category), notes: "Added from Content Studio" }], "manual", user.id);
+  return r.added ? " Also added to the TikTok lead watch list." : " Already on the TikTok lead watch list.";
+}
+
+if (Astro.request.method === "POST") {
+  const form = await Astro.request.formData();
+  const action = form.get("_action");
+  const now = nowIso();
+  if (action === "add") {
+    const raw = String(form.get("handle") ?? "");
+    const where = classifyContentUrl(raw);
+    const platform = where.platform ?? pick(PLATFORMS, form.get("platform"));
+    const handle = platform ? (where.handle ?? cleanContentHandle(platform, raw)) : null;
+    if (!platform || !handle) error = "That isn't an account. Paste the profile link, or pick the platform and type the @name.";
+    else if (await first("SELECT 1 FROM content_accounts WHERE platform = ? AND handle = ?", platform, handle)) error = `@${handle} is already on the list.`;
+    else {
+      const category = pick(CATEGORIES, form.get("category")) ?? "food_truck_general";
+      const own = category === "own_brand" ? 1 : 0;
+      const leads = !own && form.get("also_track_for_leads") === "1" ? 1 : 0;
+      const followers = count(form.get("follower_count"));
+      await batch([
+        stmt(
+          `INSERT INTO content_accounts (id, platform, handle, profile_url, category, is_own_brand, also_track_for_leads, follower_count, size_tier, notes, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          newId(), platform, handle, profileUrl(platform, handle), category, own, leads, followers, sizeTier(followers), text(form.get("notes"), 2000), now, now,
+        ),
+        activity({ userId: user.id, kind: "edit", subject: `Content Studio: added @${handle} (${labelOf(PLATFORMS, platform)}, ${labelOf(CATEGORIES, category)})` }),
+      ]);
+      const extra = leads ? await crossToLeads(platform, handle, category) : "";
+      return Astro.redirect(`/content/accounts?flash=${encodeURIComponent(`Added @${handle}.${extra}`)}#list`, 303);
+    }
+  } else if (action === "all-in-mediadock") {
+    const platform = pick(PLATFORMS, form.get("platform"));
+    if (platform) {
+      await batch([
+        stmt("UPDATE content_accounts SET in_mediadock = 1, updated_at = ? WHERE platform = ? AND active = 1 AND in_mediadock = 0", now, platform),
+        activity({ userId: user.id, kind: "edit", subject: `Content Studio: marked ${labelOf(PLATFORMS, platform)} accounts as added to MediaDock` }),
+      ]);
+    }
+    return Astro.redirect("/content/accounts#mediadock", 303);
+  } else {
+    const a = await getAccount(String(form.get("id") ?? ""));
+    if (a) {
+      if (action === "save") {
+        const category = pick(CATEGORIES, form.get("category")) ?? a.category;
+        const own = category === "own_brand" ? 1 : 0;
+        const leads = !own && form.get("also_track_for_leads") === "1" ? 1 : 0;
+        const followers = String(form.get("follower_count") ?? "").trim() ? count(form.get("follower_count")) : null;
+        await batch([
+          stmt(
+            `UPDATE content_accounts SET category = ?, is_own_brand = ?, also_track_for_leads = ?, in_mediadock = ?, active = ?, follower_count = ?, size_tier = ?, notes = ?, updated_at = ? WHERE id = ?`,
+            CATEGORY_IDS.includes(category) ? category : a.category, own, leads, form.get("in_mediadock") === "1" ? 1 : 0, form.get("active") === "1" ? 1 : 0,
+            followers, sizeTier(followers), text(form.get("notes"), 2000), now, a.id,
+          ),
+          activity({ userId: user.id, kind: "edit", subject: `Content Studio: edited @${a.handle}` }),
+        ]);
+        if (followers !== a.follower_count) {
+          await stmt(
+            `INSERT INTO content_account_snapshots (id, account_id, snapshot_date, follower_count, created_at) VALUES (?, ?, date('now'), ?, ?)
+             ON CONFLICT(account_id, snapshot_date) DO UPDATE SET follower_count = excluded.follower_count`,
+            newId(), a.id, followers, now,
+          ).run();
+        }
+        await recomputeAccounts([a.id]);
+        const extra = leads && !a.also_track_for_leads ? await crossToLeads(a.platform, a.handle, category) : "";
+        return Astro.redirect(`/content/accounts?flash=${encodeURIComponent(`Saved @${a.handle}.${extra}`)}#a${a.id}`, 303);
+      }
+      if (action === "keep") {
+        await batch([
+          stmt("UPDATE content_accounts SET active = 1, source = 'manual', updated_at = ? WHERE id = ?", now, a.id),
+          activity({ userId: user.id, kind: "edit", subject: `Content Studio: kept suggested account @${a.handle}` }),
+        ]);
+        return Astro.redirect(`/content/accounts?flash=${encodeURIComponent(`Kept @${a.handle}. Add its follower count so its posts can be scored against it.`)}#a${a.id}`, 303);
+      }
+      if (action === "delete") {
+        await batch([
+          stmt("DELETE FROM content_accounts WHERE id = ?", a.id),
+          activity({ userId: user.id, kind: "edit", subject: `Content Studio: removed @${a.handle} (its posts stay in the library)` }),
+        ]);
+        return Astro.redirect("/content/accounts#list", 303);
+      }
+    }
+  }
+}
+flash ||= Astro.url.searchParams.get("flash") ?? "";
+
+const everything = await listAccounts();
+const suggested = everything.filter((r) => r.source !== "manual" && !r.active);
+const rows = everything.filter((r) => !(r.source !== "manual" && !r.active));
+const toAdd = (platform: string) => rows.filter((r) => r.platform === platform && r.active && !r.in_mediadock);
+const ttWaiting = toAdd("tiktok");
+const igWaiting = toAdd("instagram");
+const delta = (n: number | null) => (n === null || n === 0 ? null : `${n > 0 ? "+" : "−"}${fmtCount(Math.abs(n))}`);
+---
+
+<App title="Content accounts" nav="content">
+  <header class="head">
+    <div class="titles">
+      <h1>Accounts</h1>
+      <p class="sub">Competitors, niche creators and our own accounts. Small and local operators are the most useful: don't skip an account for having few followers.</p>
+    </div>
+  </header>
+  <ContentTabs on="accounts" />
+
+  {error && <p class="flash bad">{error}</p>}
+  {flash && <p class="flash">{flash}</p>}
+
+  <details class="fold" open={rows.length === 0 || error ? true : undefined}>
+    <summary>+ Add an account</summary>
+    <form method="post" class="inner form">
+      <input type="hidden" name="_action" value="add" />
+      <label class="field"><span>Profile link or @name</span><input type="text" name="handle" required placeholder="https://www.tiktok.com/@njfoodtruck" /></label>
+      <div class="grid3">
+        <label class="field"><span>Platform <small>(if you typed only the name)</small></span>
+          <select name="platform">{PLATFORMS.map((p) => <option value={p.id}>{p.label}</option>)}</select>
+        </label>
+        <label class="field"><span>Type</span>
+          <select name="category">{CATEGORIES.map((c) => <option value={c.id} selected={c.id === "food_truck_general"}>{c.label}</option>)}</select>
+        </label>
+        <label class="field"><span>Followers</span><input type="text" inputmode="numeric" name="follower_count" placeholder="e.g. 3.2K (empty = unknown)" /></label>
+      </div>
+      <label class="row"><input type="checkbox" name="also_track_for_leads" value="1" /> Also track for leads <span class="hint">(a local truck or events page whose posts show where events book vendors)</span></label>
+      <label class="field"><span>Notes</span><textarea name="notes" rows="2"></textarea></label>
+      <div class="row end"><button class="btn primary" type="submit">Add</button></div>
+    </form>
+  </details>
+
+  {(ttWaiting.length > 0 || igWaiting.length > 0) && (
+    <section class="section" id="mediadock">
+      <h2 class="fresh">Add to MediaDock <span class="count">{ttWaiting.length + igWaiting.length}</span></h2>
+      <p class="hint" style="margin-bottom: 9px">MediaDock downloads these on your Mac each week. Copy the links, open MediaDock, choose <b>Batch links</b>, paste, and save them as creators. Then mark them added.</p>
+      {[["tiktok", ttWaiting], ["instagram", igWaiting]].filter(([, list]) => (list as typeof rows).length).map(([platform, list]) => (
+        <div class="card form">
+          <b>{labelOf(PLATFORMS, platform as string)}</b>
+          <textarea readonly rows={Math.min(8, (list as typeof rows).length + 1)} aria-label="Account links for MediaDock">{(list as typeof rows).map((r) => r.profile_url).join("\n")}</textarea>
+          <div class="row">
+            {platform === "instagram" && <a class="btn small" href="/content/accounts/targets.txt" download>Download content_targets.txt</a>}
+            <form method="post"><input type="hidden" name="_action" value="all-in-mediadock" /><input type="hidden" name="platform" value={platform as string} /><button class="btn small" type="submit">I added them to MediaDock</button></form>
+          </div>
+        </div>
+      ))}
+    </section>
+  )}
+
+  {suggested.length > 0 && (
+    <section class="section" id="suggested">
+      <h2 class="fresh">Suggested by search <span class="count">{suggested.length}</span></h2>
+      <p class="hint" style="margin-bottom: 9px">Found by the weekly search for small food trucks and creators. Open each one; keep the ones worth learning from.</p>
+      <ul class="list">
+        {suggested.map((a) => (
+          <li class="rowitem">
+            <a class="grow" href={a.profile_url ?? profileUrl(a.platform, a.handle)} target="_blank" rel="noopener noreferrer"><span class="t">@{a.handle}</span> <span class="s">{labelOf(PLATFORMS, a.platform)} · {labelOf(CATEGORIES, a.category)}</span>{a.notes && <><br /><span class="s">{a.notes}</span></>}</a>
+            <span class="end">
+              <form method="post"><input type="hidden" name="_action" value="delete" /><input type="hidden" name="id" value={a.id} /><button class="btn small" type="submit">Dismiss</button></form>
+              <form method="post"><input type="hidden" name="_action" value="keep" /><input type="hidden" name="id" value={a.id} /><button class="btn small primary" type="submit">Keep</button></form>
+            </span>
+          </li>
+        ))}
+      </ul>
+    </section>
+  )}
+
+  <section class="section" id="list">
+    <h2>Accounts <span class="count">{rows.length}</span></h2>
+    {rows.length === 0 ? (
+      <div class="empty card"><h2>No accounts yet</h2><p>Add a few small New American food trucks, festival pages and your own account to start.</p></div>
+    ) : (
+      <div class="stack">
+        {rows.map((a) => (
+          <details class="fold" id={`a${a.id}`}>
+            <summary>
+              <span class="grow" style="min-width: 0">
+                <b>@{a.handle}</b> <span class="muted">{labelOf(PLATFORMS, a.platform)}</span><br />
+                <span class="row" style="gap: 5px; margin-top: 4px">
+                  {a.is_own_brand === 1 && <span class="chip go">Ours</span>}
+                  <span class="chip">{a.follower_count === null ? "Followers unknown" : `${fmtCount(a.follower_count)} · ${labelOf(TIERS, a.size_tier).split(" ")[0]}`}</span>
+                  {delta(a.followers_30d) && <span class:list={["chip", (a.followers_30d ?? 0) > 0 ? "ok" : "hot"]}>{delta(a.followers_30d)} 30d</span>}
+                  {a.top_multiple !== null && a.top_multiple >= 3 && <span class="chip out">best {fmtX(a.top_multiple)}</span>}
+                  {a.also_track_for_leads === 1 && <span class="chip soon">Leads too</span>}
+                  {!a.active && <span class="chip">Paused</span>}
+                  {a.active === 1 && !a.in_mediadock && <span class="chip hot">Not in MediaDock</span>}
+                </span>
+              </span>
+            </summary>
+            <div class="inner form">
+              <dl class="facts">
+                <dt>Type</dt><dd>{labelOf(CATEGORIES, a.category)}</dd>
+                <dt>Posts in library</dt><dd><a href={`/content?q=${encodeURIComponent(a.handle)}`}>{a.post_count}</a></dd>
+                <dt>Median views</dt><dd>{a.median_views === null ? <span class="unknown">Needs 5 posts</span> : <>{fmtCount(a.median_views)}{delta(a.median_30d) && <span class="muted"> ({delta(a.median_30d)} in 30 days)</span>}</>}</dd>
+                <dt>Avg engagement</dt><dd>{fmtPct(a.avg_engagement_rate) || <span class="unknown">Unknown</span>}</dd>
+                <dt>Best breakout</dt><dd>{a.top_multiple === null ? <span class="unknown">Unknown</span> : `${fmtX(a.top_multiple)} followers`}</dd>
+                <dt>Last synced</dt><dd>{a.last_synced_at ? fmtDate(a.last_synced_at) : <span class="unknown">Never</span>}</dd>
+                <dt>Profile</dt><dd><a href={a.profile_url ?? profileUrl(a.platform, a.handle)} target="_blank" rel="noopener noreferrer">Open</a></dd>
+              </dl>
+              <form method="post" class="form">
+                <input type="hidden" name="_action" value="save" />
+                <input type="hidden" name="id" value={a.id} />
+                <div class="grid2 stack-phone">
+                  <label class="field"><span>Type</span>
+                    <select name="category">{CATEGORIES.map((c) => <option value={c.id} selected={a.category === c.id}>{c.label}</option>)}</select>
+                  </label>
+                  <label class="field"><span>Followers</span><input type="text" inputmode="numeric" name="follower_count" value={a.follower_count ?? ""} placeholder="Unknown" /></label>
+                </div>
+                <label class="row"><input type="checkbox" name="also_track_for_leads" value="1" checked={a.also_track_for_leads === 1} /> Also track for leads</label>
+                <label class="row"><input type="checkbox" name="in_mediadock" value="1" checked={a.in_mediadock === 1} /> Saved in MediaDock</label>
+                <label class="row"><input type="checkbox" name="active" value="1" checked={a.active === 1} /> Active (the weekly sync reads it)</label>
+                <label class="field"><span>Notes</span><textarea name="notes" rows="2">{a.notes ?? ""}</textarea></label>
+                <div class="row end"><button class="btn primary small" type="submit">Save</button></div>
+              </form>
+              <form method="post" class="row end">
+                <input type="hidden" name="_action" value="delete" />
+                <input type="hidden" name="id" value={a.id} />
+                <button class="btn danger small" type="submit">Remove account</button>
+              </form>
+            </div>
+          </details>
+        ))}
+      </div>
+    )}
+  </section>
+</App>

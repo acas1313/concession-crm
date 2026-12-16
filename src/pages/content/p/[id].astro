@@ -1,0 +1,339 @@
+---
+/**
+ * One post: its numbers, why it stands out, and the 10 actions.
+ *   Top bar: Save to inspiration library, Add to production queue.
+ *   AI Studio: 8 actions. Each answer is saved; tapping a done action shows the saved answer for free,
+ *   "Regenerate" asks again. Answers that read tags only fill blanks.
+ * Tags and notes below are the owner's: whatever is typed there is kept over anything an import or the AI would fill.
+ */
+import App from "../../../layouts/App.astro";
+import ContentTabs from "../../../components/ContentTabs.astro";
+import { aiConfigured, aiUsage } from "../../../lib/ai";
+import {
+  AI_ACTION_IDS, AI_ACTIONS, fmtCount, fmtPct, fmtX, getPost, labelOf, MEDIA_KINDS, outlierBadge, PLATFORMS, pick, recomputeAccounts, scoreParts, TAG_FIELDS, TIERS,
+  type AiActionId, type PostOutput,
+} from "../../../lib/content";
+import { SCORE_PARTS, TOP_SCORE } from "../../../lib/content-score";
+import { hasOwnPosts, runAction } from "../../../lib/content-ai";
+import { all, batch, stmt } from "../../../lib/db";
+import { activity } from "../../../lib/opps";
+import { fmtDate, fmtWhen, newId, nowIso, num, str, text } from "../../../lib/util";
+
+const user = Astro.locals.user;
+const id = Astro.params.id ?? "";
+let post = await getPost(id);
+if (!post) return new Response("Not found", { status: 404 });
+let error = "";
+let flash = "";
+let openKind = Astro.url.searchParams.get("open") ?? "";
+
+const TAG_LABELS: Record<keyof typeof TAG_FIELDS, string> = {
+  media_kind: "Format", hook_type: "Hook type", transitions: "Transitions", pacing: "Pacing", visual_lighting: "Lighting", audio_type: "Audio",
+  cta_type: "Call to action", subject_matter: "Subject", content_style: "Style", product_focus: "Product", promo_type: "Promotion",
+};
+const TEXT_FIELDS = [
+  ["hook_text", "Opening hook (first 3 seconds)", 500],
+  ["camera_angles", "Camera angles", 300],
+  ["visual_colors", "Colors", 200],
+  ["visual_typography", "On-screen type", 200],
+  ["sound_name", "Sound name", 200],
+  ["music_genre", "Music genre", 100],
+  ["cta_text", "Call to action, as written", 300],
+  ["promo_details", "Promotion details", 500],
+] as const;
+const LONG_FIELDS = [
+  ["top_comments", "Top comments (paste them; the AI summarizes only what's here)"],
+  ["sentiment_positive", "What people loved"],
+  ["sentiment_complaints", "Complaints"],
+  ["audience_faqs", "Questions people asked"],
+  ["why_it_worked", "Why it worked"],
+  ["adaptation_idea", "How we'd adapt it"],
+  ["owner_notes", "Our notes"],
+] as const;
+
+if (Astro.request.method === "POST") {
+  const form = await Astro.request.formData();
+  const action = String(form.get("_action") ?? "");
+  const now = nowIso();
+  const who = `@${post.creator_handle}'s post`;
+
+  if (action === "star") {
+    const on = post.starred ? 0 : 1;
+    await batch([
+      stmt("UPDATE content_posts SET starred = ?, updated_at = ? WHERE id = ?", on, now, post.id),
+      activity({ userId: user.id, kind: "edit", subject: `Content Studio: ${on ? "saved" : "unsaved"} ${who} ${on ? "to" : "from"} the inspiration library` }),
+    ]);
+    return Astro.redirect(`/content/p/${post.id}`, 303);
+  }
+
+  if (action === "queue") {
+    const outs = await all<PostOutput>("SELECT * FROM content_post_outputs WHERE post_id = ?", post.id);
+    const out = (k: string) => outs.find((o) => o.action_kind === k)?.output_text ?? null;
+    const itemId = newId();
+    const firstLine = (post.hook_text ?? post.caption?.split("\n").find((l) => l.trim()) ?? "").replace(/#[\p{L}\p{N}_]+/gu, "").trim();
+    const title = firstLine ? (firstLine.length > 90 ? `${firstLine.slice(0, 87).trimEnd()}…` : firstLine) : `Idea from @${post.creator_handle}`;
+    await batch([
+      stmt(
+        `INSERT INTO content_roadmap_items (id, platform, media_kind, title, subject_matter, content_style, promo_type, audio_cue, visual_cue,
+           hook_draft, script_draft, storyboard_draft, shot_list, cta_draft, inspiration_post_ids, status, owner_id, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        itemId, post.platform === "youtube" ? "both" : post.platform, post.media_kind, `Our take: ${title}`, post.subject_matter, post.content_style,
+        post.promo_type ?? "none", post.sound_name ?? (labelOf(TAG_FIELDS.audio_type, post.audio_type) || null), post.visual_lighting ? labelOf(TAG_FIELDS.visual_lighting, post.visual_lighting) : null,
+        post.hook_text, out("original_script"), out("storyboard"), out("shot_list"), post.cta_text, JSON.stringify([post.id]),
+        out("original_script") || out("shot_list") ? "to_film" : "idea", user.id, now, now,
+      ),
+      activity({ userId: user.id, kind: "edit", subject: `Content Studio: added ${who} to the production queue` }),
+    ]);
+    return Astro.redirect(`/content/roadmap?added=1#q${itemId}`, 303);
+  }
+
+  if (action === "ai" || action === "regenerate") {
+    const kind = String(form.get("kind") ?? "") as AiActionId;
+    if (AI_ACTION_IDS.includes(kind)) {
+      const has = await all("SELECT 1 FROM content_post_outputs WHERE post_id = ? AND action_kind = ?", post.id, kind);
+      if (has.length && action === "ai") return Astro.redirect(`/content/p/${post.id}?open=${kind}#out-${kind}`, 303);
+      const r = await runAction(kind, post, user.id);
+      if (r.ok) return Astro.redirect(`/content/p/${post.id}?open=${kind}#out-${kind}`, 303);
+      error = r.reason;
+    }
+  }
+
+  if (action === "save") {
+    const sets: string[] = [];
+    const vals: (string | number | null)[] = [];
+    for (const [col, list] of Object.entries(TAG_FIELDS)) {
+      sets.push(`${col} = ?`);
+      vals.push(pick(list, form.get(col)));
+    }
+    for (const [col, , max] of TEXT_FIELDS) {
+      sets.push(`${col} = ?`);
+      vals.push(str(form.get(col), max));
+    }
+    for (const [col] of LONG_FIELDS) {
+      sets.push(`${col} = ?`);
+      vals.push(text(form.get(col), 8000));
+    }
+    const trending = String(form.get("is_trending_audio") ?? "");
+    sets.push("is_trending_audio = ?", "duration_sec = ?");
+    vals.push(trending === "1" ? 1 : trending === "0" ? 0 : null);
+    const d = num(form.get("duration_sec"));
+    vals.push(d !== null && d >= 0 ? Math.round(d) : null);
+    for (const col of ["views", "likes", "comments", "shares", "saves", "creator_followers_at_import"] as const) {
+      const v = num(form.get(col));
+      sets.push(`${col} = ?`);
+      vals.push(v !== null && v >= 0 ? Math.round(v) : null);
+    }
+    await batch([
+      stmt(`UPDATE content_posts SET ${sets.join(", ")}, updated_at = ? WHERE id = ?`, ...vals, now, post.id),
+      activity({ userId: user.id, kind: "edit", subject: `Content Studio: edited tags and notes on ${who}` }),
+    ]);
+    if (post.account_id) await recomputeAccounts([post.account_id]);
+    return Astro.redirect(`/content/p/${post.id}?saved=1`, 303);
+  }
+
+  if (action === "delete") {
+    await batch([
+      stmt("DELETE FROM content_posts WHERE id = ?", post.id),
+      activity({ userId: user.id, kind: "edit", subject: `Content Studio: removed ${who}`, body: post.post_url }),
+    ]);
+    if (post.account_id) await recomputeAccounts([post.account_id]);
+    return Astro.redirect("/content", 303);
+  }
+  post = (await getPost(id))!;
+}
+if (Astro.url.searchParams.get("saved")) flash = "Saved.";
+const parts = scoreParts(post.score_parts);
+const partLabel = (id: string) => labelOf(SCORE_PARTS, id);
+const left = SCORE_PARTS.filter((x) => !parts.some((y) => y.id === x.id)).map((x) => x.label);
+
+const outputs = await all<PostOutput>("SELECT * FROM content_post_outputs WHERE post_id = ? ORDER BY updated_at DESC", post.id);
+if (!openKind && outputs[0]) openKind = outputs[0].action_kind;
+const done = new Set(outputs.map((o) => o.action_kind));
+const ai = aiConfigured();
+const usage = await aiUsage("content_ai");
+const ownReady = await hasOwnPosts();
+const badge = outlierBadge(post);
+const tags = (Object.keys(TAG_FIELDS) as (keyof typeof TAG_FIELDS)[]).filter((k) => post![k]).map((k) => `${TAG_LABELS[k]}: ${labelOf(TAG_FIELDS[k], post![k])}`);
+const v = (x: number | null) => (x === null ? "" : String(x));
+---
+
+<App title={`@${post.creator_handle}`} nav="content">
+  <a class="back" href="/content">‹ Library</a>
+  <header class="head">
+    <div class="titles">
+      <h1>@{post.creator_handle}</h1>
+      <p class="sub">
+        {post.media_kind === "tiktok_video" ? "TikTok video" : `${labelOf(PLATFORMS, post.platform)} ${(labelOf(MEDIA_KINDS, post.media_kind) || "post").toLowerCase()}`}
+        {post.posted_at && <> · {fmtDate(post.posted_at)}{post.posted_time && ` ${post.posted_time}`}</>}
+        {post.size_tier && post.size_tier !== "unknown" && <> · {labelOf(TIERS, post.size_tier)}</>}
+      </p>
+    </div>
+    <div class="tools"><a class="btn small" href={post.post_url} target="_blank" rel="noopener noreferrer">Open post</a></div>
+  </header>
+  <ContentTabs on="library" />
+
+  {error && <p class="flash bad">{error}</p>}
+  {flash && <p class="flash">{flash}</p>}
+
+  <div class="row">
+    <form method="post"><input type="hidden" name="_action" value="star" />
+      <button class="btn" type="submit" aria-pressed={post.starred ? "true" : "false"}>{post.starred ? "★ In inspiration library" : "☆ Save to inspiration library"}</button>
+    </form>
+    <form method="post"><input type="hidden" name="_action" value="queue" />
+      <button class="btn primary" type="submit">+ Add to production queue</button>
+    </form>
+  </div>
+
+  <section class="section" id="score">
+    <h2>Score {post.outlier_score !== null && <span class:list={["chip", { out: post.outlier_score >= TOP_SCORE }]}>{Math.round(post.outlier_score)} of 100</span>}</h2>
+    {post.outlier_score === null ? (
+      <div class="card hint">Not scored yet. It needs one of these first: views with a follower count, 5 posts from this account, or saves, shares and comments to compare with the library.</div>
+    ) : (
+      <div class="card">
+        <ul class="scoreparts">
+          {parts.map((x) => (
+            <li>
+              <span class="k">{partLabel(x.id)}</span>
+              <span class="v">{x.points.toFixed(1)} <span class="muted">of {x.max.toFixed(1)}</span></span>
+              <span class="bar"><i style={`width: ${x.max ? Math.round((x.points / x.max) * 100) : 0}%`}></i></span>
+              <span class="why">{x.why}</span>
+            </li>
+          ))}
+        </ul>
+        {left.length > 0 && <p class="hint" style="margin-top: 12px">Left out, without lowering the score: {left.join(", ").toLowerCase()}. Either the number isn't known, or there aren't enough posts to compare with yet.</p>}
+      </div>
+    )}
+  </section>
+
+  <section class="section">
+    <h2>Numbers {badge && <span class:list={["chip", badge.strong ? "out" : "go"]}>{badge.text}</span>} {post.is_small_breakout === 1 && <span class="chip ok">Small-account breakout</span>}</h2>
+    <div class="metrics">
+      <div><b>{fmtCount(post.views) || "–"}</b><span>views</span></div>
+      <div><b>{fmtCount(post.followers) || "–"}</b><span>followers</span></div>
+      <div><b>{fmtX(post.views_to_followers) || "–"}</b><span>views ÷ followers</span></div>
+      {post.views === null && post.likes_to_median !== null
+        ? <div><b>{fmtX(post.likes_to_median)}</b><span>likes ÷ their median likes</span></div>
+        : <div><b>{fmtX(post.views_to_median) || "–"}</b><span>views ÷ their median</span></div>}
+      <div><b>{fmtPct(post.engagement_rate) || "–"}</b><span>engagement</span></div>
+      <div><b>{fmtCount(post.likes) || "–"}</b><span>likes</span></div>
+      <div><b>{fmtCount(post.comments) || "–"}</b><span>comments</span></div>
+      <div><b>{fmtCount(post.shares) || "–"}</b><span>shares</span></div>
+      <div><b>{fmtCount(post.saves) || "–"}</b><span>saves</span></div>
+      <div><b>{fmtPct(post.save_rate) || "–"}</b><span>save rate</span></div>
+      <div><b>{fmtPct(post.share_rate) || "–"}</b><span>share rate</span></div>
+    </div>
+    <p class="hint" style="margin-top: 8px">
+      {post.views === null && "Instagram shows no views on photos and carousels, so it is compared on likes with the account's usual likes. "}
+      {post.views !== null && post.views_to_median === null && "Views ÷ median shows once we have 5 posts from this account. "}
+      {post.followers === null && post.views !== null && "Add the follower count (Accounts tab) to see views ÷ followers. "}
+      {post.metrics_at && `Numbers as of ${fmtWhen(post.metrics_at)}.`}
+    </p>
+    {tags.length > 0 && <div class="row" style="margin-top: 8px">{tags.map((t) => <span class="chip">{t}</span>)}</div>}
+  </section>
+
+  <section class="section">
+    <h2>Caption</h2>
+    <div class="card"><p class="out-text">{post.caption ?? <span class="unknown">No caption saved.</span>}</p></div>
+    {post.transcript && (
+      <details class="fold"><summary>Spoken transcript</summary><div class="inner"><p class="out-text">{post.transcript}</p></div></details>
+    )}
+    {(post.why_it_worked || post.adaptation_idea) && (
+      <div class="card">
+        <dl class="facts">
+          {post.why_it_worked && <><dt>Why it worked</dt><dd>{post.why_it_worked}</dd></>}
+          {post.adaptation_idea && <><dt>Our adaptation</dt><dd>{post.adaptation_idea}</dd></>}
+        </dl>
+      </div>
+    )}
+  </section>
+
+  <section class="section" id="studio">
+    <h2>AI Studio <span class="muted">{ai ? `${usage.used} of ${usage.cap} used this month` : "off"}</span></h2>
+    {!ai && <p class="hint" style="margin-bottom: 9px">AI is off until the ANTHROPIC_API_KEY secret is set. Saved answers still show.</p>}
+    <form method="post" class="aibar" data-busy>
+      <input type="hidden" name="_action" value="ai" />
+      {AI_ACTIONS.map((a) => (
+        <button class:list={["btn", { done: done.has(a.id) }]} type="submit" name="kind" value={a.id}
+          disabled={!done.has(a.id) && (!ai || (a.id === "compare_own" && !ownReady)) ? true : undefined}
+          title={a.id === "compare_own" && !ownReady ? "Tag your own account on the Accounts tab first" : undefined}>{a.label}</button>
+      ))}
+    </form>
+    {!ownReady && <p class="hint" style="margin-top: 6px">“Compare with my posts” needs your own account: add it on the <a href="/content/accounts">Accounts tab</a> as “Our own account”, or mark a queue item Posted with its numbers.</p>}
+    <div style="margin-top: 10px">
+      {outputs.map((o) => (
+        <details class="fold" id={`out-${o.action_kind}`} open={openKind === o.action_kind ? true : undefined}>
+          <summary>✓ {labelOf(AI_ACTIONS, o.action_kind)}<span class="aside">{fmtWhen(o.updated_at)}</span></summary>
+          <div class="inner">
+            <p class="out-text">{o.output_text}</p>
+            <form method="post" class="row end" data-busy style="margin-top: 10px">
+              <input type="hidden" name="_action" value="regenerate" />
+              <input type="hidden" name="kind" value={o.action_kind} />
+              <button class="btn small" type="submit" disabled={!ai ? true : undefined}>Regenerate</button>
+            </form>
+          </div>
+        </details>
+      ))}
+    </div>
+  </section>
+
+  <section class="section">
+    <details class="fold">
+      <summary>Tags, numbers and notes</summary>
+      <form method="post" class="inner form">
+        <input type="hidden" name="_action" value="save" />
+        <p class="hint">What you set here wins: imports and the AI only fill fields that are empty.</p>
+        <div class="grid3">
+          {(Object.keys(TAG_FIELDS) as (keyof typeof TAG_FIELDS)[]).map((k) => (
+            <label class="field"><span>{TAG_LABELS[k]}</span>
+              <select name={k}>
+                <option value="">Unknown</option>
+                {TAG_FIELDS[k].map((c) => <option value={c.id} selected={post![k] === c.id}>{c.label}</option>)}
+              </select>
+            </label>
+          ))}
+          <label class="field"><span>Trending audio?</span>
+            <select name="is_trending_audio">
+              <option value="">Unknown</option>
+              <option value="1" selected={post.is_trending_audio === 1}>Yes</option>
+              <option value="0" selected={post.is_trending_audio === 0}>No</option>
+            </select>
+          </label>
+          <label class="field"><span>Length (seconds)</span><input type="number" min="0" name="duration_sec" value={v(post.duration_sec)} /></label>
+        </div>
+        <div class="grid2 stack-phone">
+          {TEXT_FIELDS.map(([k, label]) => <label class="field"><span>{label}</span><input type="text" name={k} value={post![k] ?? ""} /></label>)}
+        </div>
+        <div class="grid3">
+          <label class="field"><span>Followers when posted</span><input type="number" min="0" name="creator_followers_at_import" value={v(post.creator_followers_at_import)} /></label>
+          {(["views", "likes", "comments", "shares", "saves"] as const).map((k) => (
+            <label class="field"><span>{k[0]!.toUpperCase() + k.slice(1)}</span><input type="number" min="0" name={k} value={v(post![k])} /></label>
+          ))}
+        </div>
+        {LONG_FIELDS.map(([k, label]) => <label class="field"><span>{label}</span><textarea name={k} rows="3">{post![k] ?? ""}</textarea></label>)}
+        <div class="row end"><button class="btn primary" type="submit">Save</button></div>
+      </form>
+    </details>
+    <details class="fold">
+      <summary>Remove this post</summary>
+      <form method="post" class="inner row">
+        <input type="hidden" name="_action" value="delete" />
+        <span class="grow hint">Takes it out of the library with its AI answers. Queue items made from it stay.</span>
+        <button class="btn danger small" type="submit">Remove</button>
+      </form>
+    </details>
+  </section>
+</App>
+
+<script>
+  // AI answers take up to a minute: show it's working and stop double taps.
+  for (const form of document.querySelectorAll<HTMLFormElement>("form[data-busy]")) {
+    form.addEventListener("submit", (e) => {
+      const btn = (e as SubmitEvent).submitter as HTMLButtonElement | null;
+      if (btn?.classList.contains("done")) return;
+      requestAnimationFrame(() => {
+        for (const b of form.querySelectorAll("button")) b.disabled = true;
+        if (btn) btn.textContent = "Working… up to a minute";
+      });
+    });
+  }
+</script>

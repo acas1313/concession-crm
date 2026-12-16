@@ -26,6 +26,7 @@ npm run seed:demo    # optional, in a second terminal: made-up leads to look at
 | **Lead** | Stage, owner, next step, people to call or email, details, score, where the data came from, and one timeline of everything that happened. |
 | **Calendar** | Event dates and application deadlines, with a warning when a booking overlaps another commitment. |
 | **Search** | Companies and people. A company page holds its leads, people and events, and can absorb a duplicate. |
+| **Content** | Content Studio: a library of other accounts' posts ranked small-accounts-first, AI scripts, storyboards and shot lists, what's working, brand pillars, and a filming queue with posting roadmaps (`docs/CONTENT_STUDIO.md`). |
 | **Settings** | The pause switch, owner names, scoring weights, home base, imports and the change history. |
 
 Stages: New → Qualified → Contacted → Replied → Applied → Negotiating → Booked → Completed, or Lost.

@@ -1,0 +1,102 @@
+---
+/**
+ * Quick-Paste for Content Studio: one post from a link. For TikTok the CRM asks TikTok's free oEmbed
+ * address for the caption and account; for Instagram and YouTube the owner pastes the caption.
+ * Numbers are typed from what the app shows; a number left empty stays unknown.
+ * Saved through importContent like the weekly sync, so pasting a post twice updates it.
+ */
+import App from "../../layouts/App.astro";
+import ContentTabs from "../../components/ContentTabs.astro";
+import { classifyContentUrl, importContent, MEDIA_KINDS } from "../../lib/content";
+import { first } from "../../lib/db";
+import { fetchOEmbed } from "../../lib/tiktok";
+
+const user = Astro.locals.user;
+let error = "";
+let note = "";
+const get = (form: FormData, name: string) => (typeof form.get(name) === "string" ? (form.get(name) as string).trim() : "");
+const FIELDS = ["url", "handle", "followers", "media_kind", "posted_at", "duration_sec", "views", "likes", "comments", "shares", "saves", "caption", "top_comments"];
+let v: Record<string, string> = { url: Astro.url.searchParams.get("url") ?? "" };
+
+if (Astro.request.method === "POST") {
+  const form = await Astro.request.formData();
+  v = Object.fromEntries(FIELDS.map((k) => [k, get(form, k)]));
+  const action = get(form, "_action");
+  const where = classifyContentUrl(v.url);
+  if (where.kind === "profile") error = "That's an account, not a post. Add accounts on the Accounts tab, or open one post and copy its link.";
+  else if (where.kind !== "post" && where.kind !== "short") error = "That isn't a TikTok, Instagram or YouTube post link. In the app, tap Share on the post, then Copy link.";
+  else {
+    let externalId = where.externalId ?? "";
+    if (where.platform === "tiktok" && (action === "read" || !v.caption || !externalId)) {
+      const embed = await fetchOEmbed(v.url);
+      if (embed.ok) {
+        externalId ||= embed.id ?? "";
+        v.handle ||= embed.handle ?? "";
+        v.caption ||= embed.caption ?? "";
+        if (embed.id && (embed.handle ?? v.handle)) v.url = `https://www.tiktok.com/@${embed.handle ?? v.handle}/video/${embed.id}`;
+        note = embed.caption ? "Caption and account filled in from TikTok. Add the numbers you can see, then save." : "TikTok didn't hand over the caption. Paste it below.";
+      } else note = embed.reason;
+    }
+    if (action === "read" && where.platform !== "tiktok") note = "Instagram and YouTube don't share captions for free. Copy the caption from the app and paste it below.";
+    v.handle ||= where.handle ?? "";
+    if (!v.media_kind && where.mediaKind) v.media_kind = where.mediaKind;
+    if (action === "save") {
+      if (!v.handle) error = "Type the account's @name: this link doesn't include it.";
+      else if (!externalId) error = "Couldn't read the post's id from that link. Open the post itself and copy its link again.";
+      else {
+        const r = await importContent(
+          "quick-paste",
+          v.followers ? [{ platform: where.platform, handle: v.handle, follower_count: v.followers }] : [],
+          [{
+            platform: where.platform, external_id: externalId, url: v.url, handle: v.handle, followers: v.followers || null, media_kind: v.media_kind,
+            posted_at: v.posted_at || null, duration_sec: v.duration_sec || null, views: v.views || null, likes: v.likes || null,
+            comments: v.comments || null, shares: v.shares || null, saves: v.saves || null, caption: v.caption, top_comments: v.top_comments,
+          }],
+          user.id,
+        );
+        if (r.postIds[0]) return Astro.redirect(`/content/p/${r.postIds[0]}${r.updated ? "?saved=1" : ""}`, 303);
+        error = r.errors[0]?.error ?? "Couldn't save that post.";
+      }
+    }
+  }
+}
+const known = v.url ? await first<{ id: string }>("SELECT id FROM content_posts WHERE post_url = ?", v.url) : null;
+---
+
+<App title="Add a post" nav="content">
+  <a class="back" href="/content">‹ Library</a>
+  <header class="head">
+    <div class="titles">
+      <h1>Add a post</h1>
+      <p class="sub">Paste a TikTok, Instagram or YouTube post link. Type only the numbers you can see; empty means unknown.</p>
+    </div>
+  </header>
+  <ContentTabs on="library" />
+
+  {error && <p class="flash bad">{error}</p>}
+  {note && <p class="flash">{note}</p>}
+  {known && <p class="flash">This post is already in the library: saving refreshes its numbers. <a href={`/content/p/${known.id}`}>Open it</a></p>}
+
+  <form method="post" class="card form">
+    <label class="field"><span>Post link</span>
+      <div class="row"><input class="grow" type="url" name="url" value={v.url} required placeholder="https://www.tiktok.com/@…/video/…" /><button class="btn small" type="submit" name="_action" value="read" formnovalidate>Read link</button></div>
+    </label>
+    <div class="grid3">
+      <label class="field"><span>Account @name</span><input type="text" name="handle" value={v.handle} placeholder="njfoodtruck" /></label>
+      <label class="field"><span>Followers</span><input type="text" inputmode="numeric" name="followers" value={v.followers} placeholder="e.g. 3200 or 3.2K" /></label>
+      <label class="field"><span>Format</span>
+        <select name="media_kind"><option value="">Unknown</option>{MEDIA_KINDS.map((k) => <option value={k.id} selected={v.media_kind === k.id}>{k.label}</option>)}</select>
+      </label>
+      <label class="field"><span>Views</span><input type="text" inputmode="numeric" name="views" value={v.views} placeholder="e.g. 200K" /></label>
+      <label class="field"><span>Likes</span><input type="text" inputmode="numeric" name="likes" value={v.likes} /></label>
+      <label class="field"><span>Comments</span><input type="text" inputmode="numeric" name="comments" value={v.comments} /></label>
+      <label class="field"><span>Shares</span><input type="text" inputmode="numeric" name="shares" value={v.shares} /></label>
+      <label class="field"><span>Saves</span><input type="text" inputmode="numeric" name="saves" value={v.saves} /></label>
+      <label class="field"><span>Length (seconds)</span><input type="text" inputmode="numeric" name="duration_sec" value={v.duration_sec} /></label>
+      <label class="field"><span>Posted on</span><input type="date" name="posted_at" value={v.posted_at} /></label>
+    </div>
+    <label class="field"><span>Caption</span><textarea name="caption" rows="4">{v.caption}</textarea></label>
+    <label class="field"><span>Top comments <small>(optional: paste a handful; the AI summarizes only what's here)</small></span><textarea name="top_comments" rows="4">{v.top_comments}</textarea></label>
+    <div class="row end"><button class="btn primary" type="submit" name="_action" value="save">Save to library</button></div>
+  </form>
+</App>

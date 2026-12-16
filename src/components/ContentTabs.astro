@@ -1,0 +1,17 @@
+---
+/** The four Content Studio tabs. On phones they scroll sideways; Content is also reachable from Settings. */
+interface Props {
+  on: "library" | "strategy" | "roadmap" | "accounts";
+}
+const { on } = Astro.props;
+const tabs = [
+  { id: "library", href: "/content", label: "Library" },
+  { id: "strategy", href: "/content/strategy", label: "Strategy" },
+  { id: "roadmap", href: "/content/roadmap", label: "Queue & roadmap" },
+  { id: "accounts", href: "/content/accounts", label: "Accounts" },
+] as const;
+---
+
+<nav class="ctabs" aria-label="Content Studio">
+  {tabs.map((t) => <a href={t.href} aria-current={on === t.id ? "page" : undefined}>{t.label}</a>)}
+</nav>
