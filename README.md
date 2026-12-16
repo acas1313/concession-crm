@@ -5,6 +5,7 @@ Leads and bookings for a concession trailer: every event, venue, promoter and fa
 - **Taking over the project:** [HANDOFF.md](HANDOFF.md)
 - **Putting it on your own Cloudflare account:** [docs/SETUP.md](docs/SETUP.md)
 - **Feeding it from a scraper or spreadsheet:** [docs/IMPORT.md](docs/IMPORT.md)
+- **How leads are scraped, and what runs when:** [docs/scraping](docs/scraping/README.md)
 
 ## Run it locally
 

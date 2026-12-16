@@ -116,6 +116,7 @@ Before the first outreach email goes out: your real business name and mailing ad
 - `README.md`: what each screen does and how the code is laid out
 - `docs/SETUP.md`: putting it on your accounts
 - `docs/IMPORT.md`: the format the scraper sends
+- `docs/scraping/README.md`: every lead source, what runs when, and copies of the scraper's guides
 - `docs/brief.pdf`: the original plan
 - `migrations/0001_init.sql`: the database tables
 - The scraper's own `README.md`: how to run it and push to the CRM
