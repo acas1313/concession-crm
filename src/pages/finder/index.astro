@@ -1,0 +1,106 @@
+---
+/** Lead Finder, All: the pause switch, the week's numbers, every platform at a glance, and research on leads already here. */
+import FinderTabs from "../../components/FinderTabs.astro";
+import JobCard from "../../components/JobCard.astro";
+import App from "../../layouts/App.astro";
+import { finderAction, overview, PLATFORMS, RESEARCH_JOBS, statusPill, type Job } from "../../lib/finder";
+import { fmtWhen } from "../../lib/util";
+
+let error = "";
+if (Astro.request.method === "POST") {
+  const result = await finderAction(await Astro.request.formData(), Astro.locals.user.id);
+  if (result.error) error = result.error;
+  else return Astro.redirect(`/finder${result.started ? "?started=1" : ""}${result.hash ? `#${result.hash}` : ""}`, 303);
+}
+
+const o = await overview();
+const paused = o.settings.paused;
+const busy = (j: Job) => j.last_status === "requested" || j.last_status === "running";
+const running = o.jobs.some(busy);
+const n = (x: number) => x.toLocaleString("en-US");
+const quotas = [...o.usage, ...(o.ai ? [{ id: "ai", label: "AI reading", used: o.ai.used as number | null, cap: o.ai.cap }] : [])];
+
+/** One line per platform: the state that most needs attention, and how it runs. */
+const platforms = PLATFORMS.map((p) => {
+  // Finding decision-makers is research on leads already here, so it doesn't count as a LinkedIn search.
+  const jobs = p.jobs.flatMap((id) => o.jobs.find((j) => j.id === id && j.id !== "li-refine") ?? []);
+  const cloud = jobs.filter((j) => j.runner === "github");
+  const weekly = cloud.filter((j) => j.enabled).length;
+  const worst = jobs.find(busy) ?? jobs.find((j) => j.last_status === "failed") ?? jobs.find((j) => j.last_status === "restricted" || j.last_status === "paused") ?? jobs.find((j) => j.last_status === "done");
+  const last = jobs.map((j) => j.last_run_at).filter((d) => d !== null).sort().at(-1);
+  const how = !cloud.length ? "Runs on your Mac every week"
+    : cloud.length === 1 ? (weekly ? "Weekly run is on" : "Weekly run is off")
+    : weekly ? `${weekly} of ${cloud.length} run weekly` : `${cloud.length} sources, weekly runs are off`;
+  return { ...p, pill: statusPill(worst?.last_status), text: [last ? `Last run ${fmtWhen(last)}` : "Hasn't run from here yet", how].join(" · ") };
+});
+const research = RESEARCH_JOBS.flatMap((id) => o.jobs.find((j) => j.id === id) ?? []);
+---
+
+<App title="Lead Finder" nav="finder">
+  {running && <meta http-equiv="refresh" content="30" />}
+  <FinderTabs on="all" />
+  <header class="head">
+    <div class="titles">
+      <h1>Lead Finder</h1>
+      <p class="sub">Where new leads come from</p>
+    </div>
+  </header>
+
+  {error && <p class="flash bad" role="alert">{error}</p>}
+  {!error && running && <p class="flash">Running now. This page refreshes by itself until it's finished.</p>}
+
+  <form method="post" class:list={["card", "master", { off: paused }]}>
+    <input type="hidden" name="_action" value="pause" />
+    <input type="hidden" name="paused" value={paused ? "0" : "1"} />
+    <div class="grow">
+      <p class="state">{paused ? "Everything is paused" : "Automatic lead finding is on"}</p>
+      <p class="muted">{paused ? "No automatic searches, research or emails will run." : "Found leads only fill empty fields. They never overwrite what you typed."}</p>
+    </div>
+    <button class:list={["btn", paused ? "primary" : "danger"]} type="submit">{paused ? "Turn back on" : "Pause all lead finding"}</button>
+  </form>
+
+  <div class="tiles">
+    <a href="/pipeline?unseen=1"><b>{n(o.newThisWeek)}</b><span class="what">New leads</span><span class="more">Last 7 days · {n(o.unseen)} not opened</span></a>
+    <a href="/finder/review"><b>{n(o.posts)}</b><span class="what">Posts waiting for you</span><span class="more">Found on Facebook and LinkedIn</span></a>
+    <a href="#research"><b>{n(o.toResearch)}</b><span class="what">Leads needing research</span><span class="more">{n(o.toLookUp)} need a decision-maker</span></a>
+    <div>
+      <span class="what" style="margin-top:0">Free monthly searches</span>
+      {quotas.map((u) => {
+        const share = u.used === null ? 0 : Math.min(100, Math.round((u.used / Math.max(1, u.cap)) * 100));
+        return (
+          <div class="quota">
+            <div class="line"><span>{u.label}</span><span>{u.used === null ? "No report yet" : `${n(u.used)} / ${n(u.cap)}`}</span></div>
+            <div class:list={["bar", { high: share >= 80 && share < 100, full: share >= 100 }]}><i style={`width:${share}%`}></i></div>
+          </div>
+        );
+      })}
+      <span class="more" style="margin-top:6px">Resets on the 1st</span>
+    </div>
+  </div>
+
+  <section class="section">
+    <h2>Every source</h2>
+    <div class="list">
+      {platforms.map((p) => (
+        <a class="rowlink source" href={`/finder/${p.id}`}>
+          <span><span class="t">{p.label}</span><br /><span class="s">{p.text}</span></span>
+          <span class:list={["chip", p.pill.tone]}>{p.pill.label}</span>
+        </a>
+      ))}
+    </div>
+  </section>
+
+  <section class="section" id="research">
+    <h2>Research leads you already have</h2>
+    <div class="stack jobs">{research.map((j) => <JobCard job={j} o={o} />)}</div>
+  </section>
+
+  <section class="section">
+    <h2>More</h2>
+    <div class="list">
+      <a class="rowlink" href="/finder/review"><span><span class="t">Review found posts</span><br /><span class="s">{o.posts ? `${n(o.posts)} waiting` : "Nothing waiting"}, from Facebook and LinkedIn together</span></span></a>
+      <a class="rowlink" href="/finder/history"><span><span class="t">History</span><br /><span class="s">What ran, what it found, and anything that needs a look</span></span></a>
+      <a class="rowlink" href="/settings/import"><span><span class="t">Upload a spreadsheet</span><br /><span class="s">Add a list of leads at once</span></span></a>
+    </div>
+  </section>
+</App>

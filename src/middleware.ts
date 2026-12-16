@@ -39,6 +39,7 @@ const MACHINE_DOORS = new Set([
   "/api/linkedin/titles", "/api/linkedin/found",
   "/api/tiktok/watchlist",
   "/api/content/accounts", "/api/content/import",
+  "/api/finder/config", "/api/finder/runs",
 ]);
 
 export const onRequest = defineMiddleware(async (context, next) => {

@@ -4,6 +4,7 @@
  * groups to join and public Pages to watch, and the way into Quick-Paste.
  * The CRM never logs in to Facebook. Owners browse; the board keeps track.
  */
+import FinderTabs from "../../components/FinderTabs.astro";
 import App from "../../layouts/App.astro";
 import { TERRITORIES } from "../../lib/constants";
 import { batch, stmt } from "../../lib/db";
@@ -117,7 +118,9 @@ const promoLabel = (id: string | null) => PROMO_RULES.find((p) => p.id === id)?.
 const stale = (d: string | null) => !d || d < new Date(Date.now() - 7 * 86_400_000).toISOString().slice(0, 10);
 ---
 
-<App title="Facebook" nav="facebook">
+<App title="Facebook" nav="finder">
+  <FinderTabs on="facebook" />
+  <a class="back" href="/finder/facebook">‹ Facebook tab</a>
   <header class="head">
     <div class="titles">
       <h1>Facebook</h1>

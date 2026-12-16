@@ -1,0 +1,29 @@
+---
+/** One line on a list: a site, truck, account or search, with its on/off switch and, when allowed, a remove button. */
+interface Props { id: string; name: string; what: "target" | "query"; active: boolean; href?: string | null; removable?: boolean }
+const { id, name, what, active, href, removable = true } = Astro.props;
+---
+<div class:list={["watch", { off: !active }]} id={`r-${id}`}>
+  <div class="grow">
+    {href ? <a class="t" href={href} target="_blank" rel="noopener noreferrer">{name}</a> : <p class="t">{name}</p>}
+    <slot />
+  </div>
+  <div class="end">
+    <form method="post">
+      <input type="hidden" name="_action" value={what} /><input type="hidden" name="id" value={id} /><input type="hidden" name="on" value={active ? "0" : "1"} />
+      <button class="toggle" type="submit" role="switch" aria-checked={active ? "true" : "false"} aria-label={what === "query" ? `Search for ${name}` : `Watch ${name}`}><span class="track" aria-hidden="true"></span></button>
+    </form>
+    {removable && (
+      <form method="post" data-confirm={`Remove "${name}" from the list?`}>
+        <input type="hidden" name="_action" value={`remove-${what}`} /><input type="hidden" name="id" value={id} />
+        <button class="iconbtn plain" type="submit" aria-label={`Remove ${name}`}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" /></svg></button>
+      </form>
+    )}
+  </div>
+</div>
+
+<script>
+  for (const form of document.querySelectorAll<HTMLFormElement>("form[data-confirm]")) {
+    form.addEventListener("submit", (event) => { if (!confirm(form.dataset.confirm)) event.preventDefault(); });
+  }
+</script>

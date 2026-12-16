@@ -1,0 +1,20 @@
+---
+/** The tabs at the very top of Lead Finder: everything, one per platform, and the smaller event sites. */
+import { countFoundPosts } from "../lib/facebook";
+import { PLATFORMS } from "../lib/finder";
+import { countLiFoundPosts } from "../lib/linkedin";
+
+interface Props { on: string }
+const { on } = Astro.props;
+const [facebook, linkedin] = await Promise.all([countFoundPosts(), countLiFoundPosts()]);
+const waiting: Record<string, number> = { facebook, linkedin };
+const tabs = [{ id: "all", label: "All", href: "/finder" }, ...PLATFORMS.map((p) => ({ id: p.id, label: p.label, href: `/finder/${p.id}` }))];
+---
+<nav class="platforms" aria-label="Where leads come from">
+  {tabs.map((t) => (
+    <a href={t.href} aria-current={t.id === on ? "page" : undefined}>
+      {t.label}
+      {waiting[t.id] > 0 && <span class="badge">{waiting[t.id]}<span class="sr"> posts to review</span></span>}
+    </a>
+  ))}
+</nav>

@@ -1,0 +1,196 @@
+---
+/** One platform's tab in Lead Finder: its sources, what they found, and the searches or accounts they use. */
+import FinderTabs from "../../components/FinderTabs.astro";
+import FoundPosts from "../../components/FoundPosts.astro";
+import JobCard from "../../components/JobCard.astro";
+import SearchList from "../../components/SearchList.astro";
+import WatchRow from "../../components/WatchRow.astro";
+import App from "../../layouts/App.astro";
+import { SEGMENTS } from "../../lib/constants";
+import { areaLabel, AREAS, BY_HAND_SITES, EVENT_SITES, finderAction, IG_CATEGORIES, listTargets, overview, PLATFORMS, SITE_KIND_IDS, SITE_KINDS, siteKindLabel } from "../../lib/finder";
+import { fmtDate } from "../../lib/util";
+
+const platform = PLATFORMS.find((p) => p.id === Astro.params.platform);
+if (!platform) return Astro.redirect("/finder", 302);
+const p = new URLSearchParams(Astro.url.searchParams);
+const websites = platform.id === "sites" && p.get("view") === "websites";
+const site = EVENT_SITES.find((s) => s.id === p.get("site")) ?? EVENT_SITES[0];
+const area = AREAS.some((a) => a.id === p.get("area")) ? p.get("area")! : "";
+p.delete("started");
+const query = p.toString();
+const here = `/finder/${platform.id}${query ? `?${query}` : ""}`;
+
+let error = "";
+let flash = "";
+if (Astro.request.method === "POST") {
+  const result = await finderAction(await Astro.request.formData(), Astro.locals.user.id);
+  if (result.error) error = result.error;
+  else if (result.message) flash = result.message;
+  else return Astro.redirect(`${here}${result.started ? `${query ? "&" : "?"}started=1` : ""}${result.hash ? `#${result.hash}` : ""}`, 303);
+}
+
+const o = await overview();
+const jobs = platform.jobs.flatMap((id) => o.jobs.find((j) => j.id === id) ?? []).filter((j) => platform.id !== "sites" || (j.id === "web-sites") === websites);
+const running = jobs.some((j) => j.last_status === "requested" || j.last_status === "running");
+const accounts = platform.id === "instagram" ? await listTargets(["instagram_account"]) : [];
+const sites = websites ? await listTargets(SITE_KIND_IDS) : [];
+const trucks = websites ? await listTargets(["competitor_truck"]) : [];
+const meter = o.usage.find((u) => u.id === (platform.id === "google" ? "serpapi_searches" : "brave_searches"))!;
+const host = (url: string) => url.replace(/^https?:\/\/(www\.)?/, "").replace(/\/$/, "");
+
+/** The ways to look or add something by hand on this platform. */
+const HAND: Record<string, { href: string; title: string; text: string }[]> = {
+  facebook: [
+    { href: "/facebook/paste", title: "Paste a Facebook post", text: "Saw someone looking for food trucks? Turn it into a lead" },
+    { href: "/facebook", title: "Search Facebook by hand", text: "One-tap searches, groups to join, Pages to watch" },
+  ],
+  linkedin: [
+    { href: "/linkedin/paste", title: "Paste a LinkedIn profile or post", text: "Turn a festival director or a post into a lead" },
+    { href: "/linkedin", title: "Search LinkedIn by hand", text: "Decision-makers by job title and place" },
+  ],
+  tiktok: [
+    { href: "/tiktok/paste", title: "Paste a TikTok link", text: "Turn a video into a lead" },
+    { href: "/tiktok", title: "Accounts and hashtags", text: "The accounts you watch, and one-tap searches" },
+  ],
+};
+const hand = HAND[platform.id] ?? [];
+const links = (id: string) => {
+  const s = EVENT_SITES.find((x) => `site-${x.id}` === id);
+  if (s) return [{ href: `/finder/sites?site=${s.id}#list`, label: "Edit searches" }, { href: s.url, label: `Open ${s.label}` }];
+  if (platform.channel && id !== "li-refine" && !id.startsWith("mac-")) return [{ href: "#list", label: "Edit searches" }];
+  return id === "eventeny-sweep" ? [{ href: "https://www.eventeny.com", label: "Open Eventeny" }] : [];
+};
+---
+
+<App title={`${platform.label} leads`} nav="finder">
+  {running && <meta http-equiv="refresh" content="30" />}
+  <FinderTabs on={platform.id} />
+  <header class="head">
+    <div class="titles">
+      <h1>{platform.label}</h1>
+      <p class="sub">{platform.sub}</p>
+    </div>
+  </header>
+
+  {error && <p class="flash bad" role="alert">{error}</p>}
+  {flash && <p class="flash">{flash}</p>}
+  {!error && running && <p class="flash">Running now. This page refreshes by itself until it's finished.</p>}
+  {o.settings.paused && <p class="banner">Everything is paused, so nothing can run. <a href="/finder">Turn it back on</a></p>}
+
+  {platform.id === "sites" && (
+    <nav class="pills" aria-label="Event sites">
+      <a href="/finder/sites" aria-current={websites ? undefined : "page"}>Ticket and festival sites</a>
+      <a href="/finder/sites?view=websites" aria-current={websites ? "page" : undefined}>Saved websites <span class="n">{o.sites}</span></a>
+    </nav>
+  )}
+
+  <div class:list={["stack", { jobs: jobs.length > 1 }]}>
+    {jobs.map((j) => <JobCard job={j} o={o} links={links(j.id)} />)}
+  </div>
+  {platform.id === "sites" && !websites && (
+    <p class="muted" style="margin-top:10px">
+      Except for Eventeny, these sites don't allow automatic reading, so Lead Finder never opens them. It searches the web and reads what the search results say about their events.
+      {meter.used !== null && <> {meter.used} of {meter.cap} free web searches used this month.</>}
+    </p>
+  )}
+  {platform.id === "google" && meter.used !== null && <p class="muted" style="margin-top:10px">{meter.used} of {meter.cap} free Google searches used this month.</p>}
+
+  {hand.length > 0 && (
+    <section class="section">
+      <h2>By hand</h2>
+      <div class="list">{hand.map((h) => <a class="rowlink" href={h.href}><span><span class="t">{h.title}</span><br /><span class="s">{h.text}</span></span></a>)}</div>
+    </section>
+  )}
+
+  {(platform.id === "facebook" || platform.id === "linkedin") && <FoundPosts channel={platform.id} total={o.postsOn[platform.id]} />}
+
+  {platform.channel && <SearchList channel={platform.channel} area={area} base={`/finder/${platform.id}`} />}
+
+  {platform.id === "sites" && !websites && (
+    <>
+      <SearchList channel={site.id} area={area} base={`/finder/sites?site=${site.id}`}>
+        <nav class="pills" aria-label="Which site's searches">
+          {EVENT_SITES.map((s) => <a href={`/finder/sites?site=${s.id}#list`} aria-current={s.id === site.id ? "page" : undefined}>{s.label}</a>)}
+        </nav>
+      </SearchList>
+      <section class="section">
+        <h2>Check by hand</h2>
+        <p class="muted" style="margin-bottom:9px">Nothing reads these automatically. Open one, and use Add for anything good.</p>
+        <div class="list">
+          {BY_HAND_SITES.map((s) => <a class="rowlink" href={s.url} target="_blank" rel="noopener noreferrer"><span><span class="t">{s.label}</span><br /><span class="s">{s.what}</span></span></a>)}
+        </div>
+      </section>
+    </>
+  )}
+
+  {platform.id === "instagram" && (
+    <section class="section" id="list">
+      <h2>Watched accounts <span class="count">{accounts.filter((t) => t.active).length}</span></h2>
+      <form method="post" class="card form" style="margin-bottom:12px">
+        <input type="hidden" name="_action" value="add-target" />
+        <input type="hidden" name="kind" value="instagram_account" />
+        <div class="grid2 stack-phone">
+          <label class="field"><span>Instagram account</span><input type="text" name="value" required autocapitalize="none" placeholder="@account or its link" /></label>
+          <label class="field"><span>What is it?</span><select name="segment">{IG_CATEGORIES.map((c) => <option value={c.id}>{c.label}</option>)}</select></label>
+        </div>
+        <button class="btn primary" type="submit">Add account</button>
+      </form>
+      <div class="list">
+        {accounts.map((t) => (
+          <WatchRow id={t.id} name={t.name} what="target" active={t.active === 1} href={`https://www.instagram.com/${t.value}/`}>
+            <p class="s">{IG_CATEGORIES.find((c) => c.id === t.segment)?.label ?? "Food truck or other"}</p>
+          </WatchRow>
+        ))}
+      </div>
+      <p class="muted" style="margin-top:10px">A new account also has to be saved as a creator in MediaDock on your Mac, so its posts get downloaded. The Monday reading picks up this list by itself.</p>
+    </section>
+  )}
+
+  {websites && (
+    <>
+      <section class="section" id="list">
+        <h2>Websites and calendars <span class="count">{sites.filter((t) => t.active).length} watched</span></h2>
+        <form method="post" class="card form" style="margin-bottom:12px">
+          <input type="hidden" name="_action" value="add-target" />
+          <label class="field"><span>Website or calendar link</span><input type="text" name="value" inputmode="url" autocapitalize="none" placeholder="Paste the link" /></label>
+          <div class="grid2 stack-phone">
+            <label class="field"><span>Name</span><input type="text" name="name" autocapitalize="words" placeholder="e.g. Cranbury Day" /></label>
+            <label class="field"><span>What is it?</span>
+              <select name="kind">{SITE_KINDS.map((k) => <option value={k.id}>{k.label}</option>)}<option value="competitor_truck">Competitor food truck (name only)</option></select>
+            </label>
+          </div>
+          <div class="grid2 stack-phone">
+            <label class="field"><span>Area</span><select name="area"><option value="">Not set</option>{AREAS.map((a) => <option value={a.id}>{a.label}</option>)}</select></label>
+            <label class="field"><span>Kind of lead</span><select name="segment"><option value="other">Not set</option>{SEGMENTS.filter((s) => s.id !== "other").map((s) => <option value={s.id}>{s.label}</option>)}</select></label>
+          </div>
+          <button class="btn primary" type="submit">Add to the list</button>
+        </form>
+        <div class="list">
+          {sites.map((t) => (
+            <WatchRow id={t.id} name={t.name} what="target" active={t.active === 1} href={t.value}>
+              <p class="s">{[siteKindLabel(t.kind), areaLabel(t.area), host(t.value)].filter(Boolean).join(" · ")}</p>
+              <p class="s">
+                {t.last_status === "restricted" && <span class="chip soon">Blocked by site</span>}
+                {t.last_status === "failed" && <span class="chip hot">Didn't load</span>}
+                {t.last_checked_at ? `Checked ${fmtDate(t.last_checked_at)}${t.last_note ? `: ${t.last_note}` : ""}` : "Not checked yet"}
+              </p>
+            </WatchRow>
+          ))}
+        </div>
+      </section>
+      <section class="section">
+        <h2>Competitor food trucks <span class="count">{trucks.length}</span></h2>
+        <p class="muted" style="margin-bottom:9px">When a venue's calendar names one of these trucks, the venue becomes a lead: it already books food trucks.</p>
+        <div class="list">{trucks.map((t) => <WatchRow id={t.id} name={t.name} what="target" active={t.active === 1} href={t.notes} />)}</div>
+      </section>
+    </>
+  )}
+</App>
+
+<script>
+  // On a phone these rows scroll sideways: start with the chosen one in view, without moving the page.
+  for (const on of document.querySelectorAll<HTMLElement>(".pills [aria-current]")) {
+    const row = on.parentElement!;
+    row.scrollLeft = on.offsetLeft - row.offsetLeft - (row.clientWidth - on.offsetWidth) / 2;
+  }
+</script>

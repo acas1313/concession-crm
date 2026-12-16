@@ -1,0 +1,44 @@
+---
+/** The searches one platform uses, with a box to add one. `base` is the page's address without the area. */
+import { AREAS, areaLabel, CHANNELS, listQueries } from "../lib/finder";
+import { fmtDate } from "../lib/util";
+import WatchRow from "./WatchRow.astro";
+
+interface Props { channel: string; area: string; base: string }
+const { channel, area, base } = Astro.props;
+const info = CHANNELS.find((c) => c.id === channel)!;
+const queries = await listQueries(channel);
+const shown = area ? queries.filter((x) => x.area === area) : queries;
+const areasUsed = AREAS.filter((a) => queries.some((x) => x.area === a.id));
+const href = (a = "") => `${base}${a ? `${base.includes("?") ? "&" : "?"}area=${a}` : ""}#list`;
+---
+<section class="section" id="list">
+  <h2>{info.label} searches <span class="count">{queries.filter((x) => x.active).length} of {queries.length} on</span></h2>
+  <slot />
+  <form method="post" class="card form" style="margin-bottom:12px">
+    <input type="hidden" name="_action" value="add-query" />
+    <input type="hidden" name="channel" value={channel} />
+    <div class="grid2 stack-phone">
+      <label class="field"><span>New {info.label} search</span><input type="text" name="phrase" required minlength="3" maxlength="120" placeholder={`e.g. ${info.example}`} /></label>
+      <label class="field"><span>Area</span><select name="area"><option value="">As typed</option>{AREAS.map((a) => <option value={a.id} selected={a.id === area}>{a.label}</option>)}</select></label>
+    </div>
+    <button class="btn primary" type="submit">Add search</button>
+  </form>
+  {queries.length > 12 && areasUsed.length > 1 && (
+    <nav class="pills" aria-label="Area">
+      <a href={href()} aria-current={!area ? "page" : undefined}>All areas</a>
+      {areasUsed.map((a) => <a href={href(a.id)} aria-current={a.id === area ? "page" : undefined}>{a.label} <span class="n">{queries.filter((x) => x.area === a.id).length}</span></a>)}
+    </nav>
+  )}
+  {shown.length === 0 && <p class="empty">No searches yet. Add the first one above.</p>}
+  {shown.length > 0 && (
+    <div class="list">
+      {shown.map((x) => (
+        <WatchRow id={x.id} name={x.label ?? x.query_text} what="query" active={x.active === 1} removable={!x.label}>
+          <p class="s">{[areaLabel(x.area), x.last_run_at ? `Searched ${fmtDate(x.last_run_at)}` : "Not searched from here yet"].filter(Boolean).join(" · ")}</p>
+        </WatchRow>
+      ))}
+    </div>
+  )}
+  <p class="muted" style="margin-top:10px">Each search uses one of the month's free searches. The ones that have waited longest go first.</p>
+</section>

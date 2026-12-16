@@ -1,0 +1,35 @@
+---
+/** Lead Finder, Review: every found post in one list, and the ways to add a lead by hand. */
+import FinderTabs from "../../components/FinderTabs.astro";
+import FoundPosts from "../../components/FoundPosts.astro";
+import App from "../../layouts/App.astro";
+import { finderAction, waitingPosts } from "../../lib/finder";
+
+if (Astro.request.method === "POST") {
+  await finderAction(await Astro.request.formData(), Astro.locals.user.id);
+  return Astro.redirect("/finder/review#posts", 303);
+}
+const total = await waitingPosts();
+---
+
+<App title="Review found posts" nav="finder">
+  <FinderTabs on="all" />
+  <header class="head">
+    <div class="titles">
+      <h1>Review</h1>
+      <p class="sub">Look through what was found, or paste something you saw</p>
+    </div>
+  </header>
+
+  <section class="section">
+    <h2>Add something you found</h2>
+    <div class="quick">
+      <a class="btn" href="/facebook/paste">Paste a Facebook post</a>
+      <a class="btn" href="/linkedin/paste">Paste a LinkedIn profile or post</a>
+      <a class="btn" href="/tiktok/paste">Paste a TikTok link</a>
+      <a class="btn" href="/settings/import">Upload a spreadsheet</a>
+    </div>
+  </section>
+
+  <FoundPosts total={total} />
+</App>

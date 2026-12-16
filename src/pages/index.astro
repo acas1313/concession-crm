@@ -56,7 +56,7 @@ const dateLine = new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York"
     </div>
   </header>
 
-  {settings.paused && <p class="banner">Sending is paused. Nothing goes out until an owner turns it back on in Settings.</p>}
+  {settings.paused && <p class="banner">Everything is paused: no automatic searches, lead research or emails. <a href="/finder">Turn it back on</a></p>}
   {fbPosts > 0 && (
     <div class="list fb-link">
       <a class="rowlink fb-note" href="/facebook#found">

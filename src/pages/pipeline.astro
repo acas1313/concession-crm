@@ -13,6 +13,7 @@ const filter = {
   tier: ["A", "B", "C", "D", "none"].includes(q.get("tier") ?? "") ? q.get("tier")! : "",
   owner: q.get("owner") ?? "",
   show: q.get("show") === "closed" ? "closed" : "open",
+  unseen: q.get("unseen") === "1" ? "1" : "",
 };
 const users = await listUsers();
 if (filter.owner && filter.owner !== "none" && !users.some((u) => u.id === filter.owner)) filter.owner = "";
@@ -24,6 +25,7 @@ if (filter.segment) (where.push("o.segment = ?"), params.push(filter.segment));
 if (filter.territory) (where.push("o.territory = ?"), params.push(filter.territory));
 if (filter.tier === "none") where.push("o.tier IS NULL");
 else if (filter.tier) (where.push("o.tier = ?"), params.push(filter.tier));
+if (filter.unseen) where.push("o.seen_at IS NULL");
 if (filter.owner === "none") where.push("o.owner_id IS NULL");
 else if (filter.owner) (where.push("o.owner_id = ?"), params.push(filter.owner));
 
@@ -68,7 +70,7 @@ const SORTS = [
 ];
 
 const columns = stages.map((stage) => ({ ...stage, opps: opps.filter((o) => o.stage === stage.id) }));
-const filtered = Boolean(filter.segment || filter.territory || filter.tier || filter.owner);
+const filtered = Boolean(filter.segment || filter.territory || filter.tier || filter.owner || filter.unseen);
 ---
 
 <App title="Pipeline" nav="pipeline" wide>
@@ -83,6 +85,10 @@ const filtered = Boolean(filter.segment || filter.territory || filter.tier || fi
     <select name="show" aria-label="Open or closed" class:list={{ on: filter.show === "closed" }}>
       <option value="">Open</option>
       <option value="closed" selected={filter.show === "closed"}>Completed and lost</option>
+    </select>
+    <select name="unseen" aria-label="Opened or not" class:list={{ on: filter.unseen }}>
+      <option value="">Opened or not</option>
+      <option value="1" selected={filter.unseen === "1"}>Not opened yet</option>
     </select>
     <select name="tier" aria-label="Grade" class:list={{ on: filter.tier }}>
       <option value="">Any grade</option>

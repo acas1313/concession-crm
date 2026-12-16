@@ -1,0 +1,15 @@
+---
+/** The lists moved onto the platform tabs (2026-12-16). Old links still land in the right place. */
+import { EVENT_SITES, platformOf } from "../../lib/finder";
+
+const p = Astro.url.searchParams;
+const channel = p.get("channel") ?? "google_events";
+const area = p.get("area");
+const tab = p.get("tab");
+const site = EVENT_SITES.some((s) => s.id === channel) ? `site=${channel}` : "";
+const query = [site, area ? `area=${encodeURIComponent(area)}` : ""].filter(Boolean).join("&");
+const to = tab === "phrases" ? `/finder/${platformOf(channel)}${query ? `?${query}` : ""}#list`
+  : tab === "instagram" ? "/finder/instagram#list"
+  : tab === "social" ? "/finder/facebook" : "/finder/sites?view=websites#list";
+return Astro.redirect(to, 302);
+---
