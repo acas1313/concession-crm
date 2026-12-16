@@ -8,9 +8,9 @@
  * - Claude's estimated ratings may be updated; an owner's ratings never are.
  * - Nothing runs while the pause switch is on.
  */
-import { env } from "cloudflare:workers";
 import { CRITERIA } from "./constants";
 import { all, batch, first, run, stmt } from "./db";
+import { startJob } from "./finder";
 import { milesBetween, territoryFor } from "./geo";
 import { authorityOf, companyPageUrl, profileUrl } from "./linkedin";
 import { activity, scoreStatement } from "./opps";
@@ -349,42 +349,13 @@ export async function updateRun(id: string, fields: { status?: string | null; le
      WHERE id = ?`,
     status, status, nowIso(), status, nowIso(), fields.leads_total ?? null, fields.searches_used ?? null, str(fields.message, 500), id,
   );
-}
-
-/**
- * Starts a refinement run: records it, then asks GitHub to run the scraper's "refine" job.
- * Needs the GITHUB_DISPATCH_TOKEN secret and REFINE_REPO (owner/name) on the Worker.
- */
-export async function startRun(scope: RefineScope, userId: string): Promise<{ ok: boolean; message: string }> {
-  const settings = await getSettings();
-  if (settings.paused) return { ok: false, message: "Everything is paused. Turn it back on in Settings first." };
-  // An optional secret: the button works only once it is set (docs/REFINE.md).
-  const token = String((env as unknown as Record<string, unknown>).GITHUB_DISPATCH_TOKEN ?? "").trim();
-  const repo = String(env.REFINE_REPO ?? "").trim();
-  if (!token || !repo) return { ok: false, message: "Refining isn't connected to GitHub yet (missing GITHUB_DISPATCH_TOKEN or REFINE_REPO)." };
-  const busy = await first<{ id: string }>(
-    "SELECT id FROM refine_runs WHERE status IN ('requested', 'running') AND requested_at > ?",
-    new Date(Date.now() - 3 * 60 * 60 * 1000).toISOString(),
+  // Lead Finder shows the same run; its own final report (POST /api/finder/runs) closes it.
+  await run(
+    `UPDATE finder_runs SET items_checked = (SELECT leads_refined FROM refine_runs WHERE id = ?), searches_used = COALESCE(?, searches_used), message = COALESCE(?, message)
+      WHERE id = ? AND counted_at IS NULL`,
+    id, fields.searches_used ?? null, str(fields.message, 500), id,
   );
-  if (busy) return { ok: false, message: "A refinement is already running. Results appear as each lead is finished." };
-
-  const id = newId();
-  await run("INSERT INTO refine_runs (id, scope, status, requested_by, requested_at) VALUES (?, ?, 'requested', ?, ?)", id, scope, userId, nowIso());
-  const response = await fetch(`https://api.github.com/repos/${repo}/actions/workflows/refine.yml/dispatches`, {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${token}`,
-      Accept: "application/vnd.github+json",
-      "X-GitHub-Api-Version": "2022-11-28",
-      "User-Agent": "concession-crm",
-    },
-    body: JSON.stringify({ ref: "main", inputs: { scope, run_id: id } }),
-  });
-  if (response.status !== 204) {
-    const detail = (await response.text()).slice(0, 200);
-    await updateRun(id, { status: "failed", message: `GitHub refused to start the job (HTTP ${response.status}).` });
-    console.error("[refine] dispatch failed", response.status, detail);
-    return { ok: false, message: `GitHub refused to start the job (HTTP ${response.status}). Check the token and repository settings.` };
-  }
-  return { ok: true, message: "Started. Leads are updated one by one as they're researched; this page shows progress." };
 }
+
+/** Starts a research run from Settings → Refine leads. Lead Finder starts the same jobs (src/lib/finder.ts). */
+export const startRun = (scope: RefineScope, userId: string) => startJob(scope === "linkedin" ? "li-refine" : "refine-new", userId, scope);

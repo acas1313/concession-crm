@@ -84,8 +84,8 @@ export async function importRecords(sourceRaw: string, records: unknown[], optio
     all<{ id: string; company_id: string | null; name: string | null; email: string | null; linkedin: string | null }>(
       "SELECT id, company_id, name, email, linkedin FROM contacts",
     ),
-    all<{ id: string; name_key: string; start_date: string | null; source: string | null; source_id: string | null }>(
-      "SELECT id, name_key, start_date, source, source_id FROM events",
+    all<{ id: string; company_id: string | null; name_key: string; start_date: string | null; recurrence: string | null; source: string | null; source_id: string | null }>(
+      "SELECT id, company_id, name_key, start_date, recurrence, source, source_id FROM events",
     ),
     all<{ id: string; company_id: string | null; event_id: string | null }>("SELECT id, company_id, event_id FROM opportunities"),
   ]);
@@ -110,9 +110,18 @@ export async function importRecords(sourceRaw: string, records: unknown[], optio
   }
   const eventBySource = new Map<string, string>();
   const eventByName = new Map<string, string>();
+  // The same organizer's event of the same name, announced before it had a date (or re-read without one).
+  const undatedByCompany = new Map<string, string>();
+  const upcomingByCompany = new Map<string, string>();
+  // A weekly market is one lead, whatever its next date is.
+  const repeatingByCompany = new Map<string, string>();
+  const REPEATS = /^(repeats|weekly|monthly|every)\b/i;
   for (const e of events) {
     if (e.source && e.source_id) eventBySource.set(`${e.source}|${e.source_id}`, e.id);
     eventByName.set(`${e.name_key}|${e.start_date ?? ""}`, e.id);
+    if (e.company_id && REPEATS.test(e.recurrence ?? "")) repeatingByCompany.set(`${e.company_id}|${e.name_key}`, e.id);
+    if (e.company_id && !e.start_date) undatedByCompany.set(`${e.company_id}|${e.name_key}`, e.id);
+    if (e.company_id && e.start_date && e.start_date >= today()) upcomingByCompany.set(`${e.company_id}|${e.name_key}`, e.id);
   }
   const oppByEvent = new Map<string, string>();
   const oppByCompany = new Map<string, string>();
@@ -258,8 +267,12 @@ export async function importRecords(sourceRaw: string, records: unknown[], optio
       const attendance = num(event.attendance);
       const fields = [end, str(event.recurrence, 120), str(event.hours, 120), str(event.venue, 200), str(event.city, 120), eState, eLat, eLng,
         attendance !== null && attendance >= 0 ? Math.round(attendance) : null, normalizeUrl(event.website)] as const;
-      eventId = (eventSourceId ? eventBySource.get(`${source}|${eventSourceId}`) : undefined) ?? eventByName.get(`${key}|${start ?? ""}`) ?? null;
+      eventId = (eventSourceId ? eventBySource.get(`${source}|${eventSourceId}`) : undefined) ?? eventByName.get(`${key}|${start ?? ""}`)
+        ?? (companyId ? (start ? undatedByCompany : upcomingByCompany).get(`${companyId}|${key}`) : undefined)
+        ?? (companyId ? repeatingByCompany.get(`${companyId}|${key}`) : undefined) ?? null;
       if (eventId) {
+        // Its date is filled in now, so a second date in the same batch is a second event.
+        if (start && companyId && undatedByCompany.get(`${companyId}|${key}`) === eventId) undatedByCompany.delete(`${companyId}|${key}`);
         pending.push(
           stmt(
             `UPDATE events SET company_id = COALESCE(company_id, ?), start_date = COALESCE(start_date, ?), end_date = COALESCE(end_date, ?),

@@ -4,12 +4,14 @@ One place for everything that finds leads. As of 2026-12-16.
 
 The scraping **code** lives in its own private repository, `acas1313/concession-scraper`. This folder holds the explanation, copies of its guides, and the MediaDock scripts. The scraper sends leads to the CRM through one door, `POST /api/import` ([format](../IMPORT.md)).
 
+**Owners run all of this from the CRM's Lead Finder page** ([guide](../LEAD_FINDER.md)): buttons, weekly switches, lists and history.
+
 ## Where leads come from
 
 | Source | How | Command | Guide |
 | --- | --- | --- | --- |
 | Festival, venue, farm, brewery, town and school sites | Reads public pages and calendars | `run`, then `push` | [Design](guides/DESIGN.md) |
-| Eventeny vendor applications | Walks the public sitemap; keeps NJ, NY, PA, CT, DE | `eventeny-sweep` | [Design](guides/DESIGN.md) |
+| Eventeny vendor applications | Walks the public sitemap; keeps NJ, NY, PA, CT, DE, FL | `eventeny-sweep` | [Design](guides/DESIGN.md) |
 | Google Events | SerpApi, with a monthly cap | `run` with the `google_events` connector | [Design](guides/DESIGN.md) |
 | Instagram | MediaDock downloads chosen accounts, Claude reads the posts | `ig-collect`, `ig-send` | [What counts as a lead](guides/INSTAGRAM_WEEKLY.md) |
 | TikTok, watched accounts | MediaDock downloads them, Claude reads the posts | `tt-collect`, `tt-send` | [Guide](guides/TIKTOK.md), [what counts](guides/TIKTOK_WEEKLY.md) |
@@ -18,19 +20,20 @@ The scraping **code** lives in its own private repository, `acas1313/concession-
 | LinkedIn | Search-engine lookup for posts and decision-makers | `li-search`, `li-refine` | [Guide](guides/LINKEDIN.md) |
 | Research on leads already in the CRM | Reads each lead's own website, fills blanks only | `refine` | [Guide](../REFINE.md) |
 
-Owners can also add a post by hand with Quick-Paste on the CRM's [Facebook](../FACEBOOK.md), [LinkedIn](../LINKEDIN.md) and [TikTok](../TIKTOK.md) pages. The ranked list of 50 places to scrape is in the CRM under Settings → Scrape checklist.
+Owners can also add a post by hand with Quick-Paste on the CRM's [Facebook](../FACEBOOK.md), [LinkedIn](../LINKEDIN.md) and [TikTok](../TIKTOK.md) pages. The ranked list of 50 places to scrape is in the CRM under Lead Finder → History.
 
 ## What runs by itself
 
 | When | What | Where |
 | --- | --- | --- |
 | Saturday from 10 AM | MediaDock downloads new posts from saved Instagram, then TikTok, creators | The owner's Mac |
-| Monday about 7:30 AM | `li-search` | GitHub Actions, scraper repository |
+| Sunday morning | Eventeny, saved websites, Google Events | GitHub Actions, scraper repository |
+| Monday morning to early afternoon | Facebook, LinkedIn and TikTok searches, then research on new leads and decision-makers | GitHub Actions, scraper repository |
 | Monday about 9:10 AM | Instagram posts read and sent to the CRM ([prompt](guides/instagram_weekly_task_prompt.md)) | Claude app on the owner's Mac |
 | Monday about 9:40 AM | TikTok posts read and sent to the CRM ([prompt](guides/tiktok_weekly_task_prompt.md)) | Claude app on the owner's Mac |
-| When an owner taps Refine | `refine` or `li-refine` | GitHub Actions, scraper repository |
+| When an owner taps Run now | Any of the GitHub jobs | GitHub Actions, scraper repository |
 
-Everything else is started by hand. The jobs on the Mac need it awake with the apps open.
+The weekly GitHub jobs start switched off; owners turn each one on in Lead Finder. The jobs on the Mac need it awake with the apps open.
 
 ## Rules every job follows
 
@@ -44,9 +47,9 @@ Everything else is started by hand. The jobs on the Mac need it awake with the a
 
 ## Lists to edit
 
-In the scraper repository's `config/` folder: `edm_seeds.json` and `pilot_seeds.json` (websites), `google_events_queries.json`, `facebook_search_queries.json`, `facebook_pages.txt`, `linkedin_search_queries.json`, `tiktok_search_queries.json` (searches), and `known_trucks.txt` (competitor trucks).
+Owners edit them in the CRM under Lead Finder → Lists: websites and calendars, search phrases, competitor trucks and Instagram accounts. Facebook Pages, LinkedIn job titles and the TikTok watch list stay on their own boards. The files in the scraper's `config/` folder are only used when the CRM can't be reached.
 
-Instagram accounts must be in both `data/instagram/targets.txt` on the Mac and MediaDock's Saved creators. TikTok accounts must be in both the CRM's TikTok watch list and MediaDock's Saved creators.
+Instagram accounts must also be in MediaDock's Saved creators, and so must TikTok accounts.
 
 ## MediaDock
 
@@ -63,7 +66,7 @@ TikTok also needs `yt-dlp`, `deno`, `ffmpeg` and `ffprobe` in `~/Library/Applica
 ## Not done yet
 
 - TikTok has not had a real end-to-end run. No accounts are on the watch list yet.
-- `fb-search` and `tt-search` have no schedule. `tt-search` has never run live.
+- `tt-search` has never run live.
 - AI reading in Quick-Paste is off until an `ANTHROPIC_API_KEY` secret is set in the CRM.
 
 ## Passwords and keys

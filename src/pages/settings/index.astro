@@ -1,7 +1,8 @@
 ---
 import App from "../../layouts/App.astro";
 import { CRITERIA } from "../../lib/constants";
-import { batch, run, stmt } from "../../lib/db";
+import { run } from "../../lib/db";
+import { setPaused } from "../../lib/finder";
 import { activity, rescoreAll } from "../../lib/opps";
 import { getSettings, saveSettings } from "../../lib/settings";
 import { listUsers } from "../../lib/users";
@@ -16,11 +17,7 @@ if (Astro.request.method === "POST") {
   const form = await Astro.request.formData();
   const action = form.get("_action");
   if (action === "pause") {
-    settings.paused = form.get("paused") === "1";
-    await batch([
-      stmt("INSERT INTO settings (key, value) VALUES ('app', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", JSON.stringify(settings)),
-      activity({ userId: user.id, kind: "edit", subject: settings.paused ? "Sending paused" : "Sending turned back on" }),
-    ]);
+    await setPaused(form.get("paused") === "1", user.id);
   } else if (action === "names") {
     for (const u of await listUsers()) {
       const name = str(form.get(`name_${u.id}`), 60);
@@ -65,7 +62,7 @@ const users = await listUsers();
   {error && <p class="flash bad">{error}</p>}
 
   <section class="section">
-    <h2>Sending</h2>
+    <h2>Pause switch</h2>
     <form method="post" class="card form">
       <input type="hidden" name="_action" value="pause" />
       <input type="hidden" name="paused" value={settings.paused ? "0" : "1"} />
@@ -73,7 +70,7 @@ const users = await listUsers();
         <span class="grow">
           <span class="state">{settings.paused ? "Paused" : "On"}</span>
           <br />
-          <span class="muted">{settings.paused ? "Nothing will be sent until you turn this back on." : "One switch that stops every automatic email at once. Nothing sends automatically yet, so today this only shows the banner."}</span>
+          <span class="muted">{settings.paused ? "No automatic searches, lead research or emails until you turn this back on." : "One switch that stops all automatic lead finding, lead research and email at once. The same switch is at the top of Lead Finder."}</span>
         </span>
         <button class:list={["btn", settings.paused ? "primary" : "danger"]} type="submit">{settings.paused ? "Turn back on" : "Pause everything"}</button>
       </div>
@@ -83,11 +80,9 @@ const users = await listUsers();
   <section class="section">
     <h2>Bring leads in</h2>
     <div class="list">
+      <a class="rowlink" href="/finder"><span><span class="t">Lead Finder</span><br /><span class="s">Run, schedule and edit everything that finds leads</span></span></a>
       <a class="rowlink" href="/settings/import"><span><span class="t">Import a list</span><br /><span class="s">Upload a spreadsheet, or connect the scraper</span></span></a>
       <a class="rowlink" href="/settings/refine"><span><span class="t">Refine leads</span><br /><span class="s">Research new leads in depth: website, contacts, crowd size</span></span></a>
-      <a class="rowlink" href="/facebook"><span><span class="t">Facebook</span><br /><span class="s">One-tap searches, groups to join, Pages to watch, paste a post</span></span></a>
-      <a class="rowlink" href="/linkedin"><span><span class="t">LinkedIn</span><br /><span class="s">Decision-maker searches by title and place, posts to check, paste a profile</span></span></a>
-      <a class="rowlink" href="/tiktok"><span><span class="t">TikTok</span><br /><span class="s">Hashtag searches by market, accounts to watch, paste a video link</span></span></a>
       <a class="rowlink" href="/settings/sources"><span><span class="t">Scrape checklist</span><br /><span class="s">Every place to find leads, hardest to easiest. Tick what's been scraped</span></span></a>
       <a class="rowlink" href="/settings/history"><span><span class="t">History</span><br /><span class="s">Who changed what, and when</span></span></a>
     </div>

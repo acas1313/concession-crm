@@ -1,0 +1,14 @@
+---
+/** The four tabs of Lead Finder. */
+interface Props { on: "overview" | "review" | "lists" | "history"; posts?: number }
+const { on, posts = 0 } = Astro.props;
+const tabs = [
+  { id: "overview", href: "/finder", label: "Overview" },
+  { id: "review", href: "/finder/review", label: posts > 0 ? `Review (${posts})` : "Review" },
+  { id: "lists", href: "/finder/lists", label: "Lists" },
+  { id: "history", href: "/finder/history", label: "History" },
+];
+---
+<nav class="seg finder" aria-label="Lead Finder">
+  {tabs.map((t) => <a href={t.href} class:list={{ on: t.id === on }} aria-current={t.id === on ? "page" : undefined}>{t.label}</a>)}
+</nav>

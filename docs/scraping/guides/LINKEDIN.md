@@ -33,7 +33,7 @@ For each lead whose company hasn't been checked (at most `--max-searches` search
 
 ## `li-search`: weekly discovery
 
-Runs every Monday (`.github/workflows/linkedin-search.yml`) or by hand:
+Runs every Monday (`.github/workflows/run-job.yml`, switched on or off in the CRM's Lead Finder) or by hand:
 
 ```bash
 concession-scraper li-search --dry-run
@@ -52,7 +52,7 @@ The searches are in `config/linkedin_search_queries.json`:
 
 A person becomes a lead only when the result shows their title and company, the title is one that books or
 approves vendors, and the place is in the target states (Canada's New Brunswick and other countries are
-dropped). On GitHub the review sheet is attached to the run as `linkedin-search-review-sheet`.
+dropped). On GitHub the review sheet is attached to the run as `review-sheet`.
 
 Every run writes `~/Downloads/LinkedIn search <date>.csv` with everything found and why anything was held.
 About 21 searches a week (7 regional, 14 Local).

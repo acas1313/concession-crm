@@ -117,7 +117,8 @@ const promoLabel = (id: string | null) => PROMO_RULES.find((p) => p.id === id)?.
 const stale = (d: string | null) => !d || d < new Date(Date.now() - 7 * 86_400_000).toISOString().slice(0, 10);
 ---
 
-<App title="Facebook" nav="facebook">
+<App title="Facebook" nav="finder">
+  <a class="back" href="/finder/review">‹ Lead Finder</a>
   <header class="head">
     <div class="titles">
       <h1>Facebook</h1>

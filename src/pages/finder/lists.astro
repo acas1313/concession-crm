@@ -1,0 +1,224 @@
+---
+/** Lead Finder, Lists: the websites, searches and accounts the automatic jobs use. No files to edit. */
+import FinderTabs from "../../components/FinderTabs.astro";
+import App from "../../layouts/App.astro";
+import { SEGMENTS } from "../../lib/constants";
+import {
+  addQuery, addTarget, areaLabel, AREAS, CHANNEL_IDS, CHANNELS, IG_CATEGORIES, listQueries, listTargets, removeQuery, removeTarget, setQueryActive, setTargetActive,
+  SITE_KIND_IDS, SITE_KINDS, siteKindLabel, waitingPosts,
+} from "../../lib/finder";
+import { fmtDate } from "../../lib/util";
+
+const user = Astro.locals.user;
+const p = Astro.url.searchParams;
+const tab = ["phrases", "instagram", "social"].includes(p.get("tab") ?? "") ? p.get("tab")! : "sites";
+const channel = CHANNEL_IDS.includes(p.get("channel") ?? "") ? p.get("channel")! : "google_events";
+const area = p.get("area") ?? "";
+const here = `/finder/lists${Astro.url.search}`;
+let error = "";
+let flash = "";
+
+if (Astro.request.method === "POST") {
+  const form = await Astro.request.formData();
+  const action = String(form.get("_action"));
+  const id = String(form.get("id") ?? "");
+  const on = form.get("on") === "1";
+  let result: { ok: boolean; message: string } | null = null;
+  if (action === "add-target") {
+    result = await addTarget({ kind: form.get("kind"), name: form.get("name"), value: form.get("value"), area: form.get("area"), segment: form.get("segment") }, user.id);
+  } else if (action === "add-query") result = await addQuery(channel, form.get("phrase"), form.get("area"), user.id);
+  else if (action === "target") await setTargetActive(id, on, user.id);
+  else if (action === "query") await setQueryActive(id, on, user.id);
+  else if (action === "remove-target") await removeTarget(id, user.id);
+  else if (action === "remove-query") await removeQuery(id, user.id);
+  if (!result) return Astro.redirect(`${here}${id && !action.startsWith("remove") ? `#r-${id}` : ""}`, 303);
+  if (result.ok) flash = result.message;
+  else error = result.message;
+}
+
+const total = await waitingPosts();
+const sites = tab === "sites" ? await listTargets(SITE_KIND_IDS) : [];
+const trucks = tab === "sites" ? await listTargets(["competitor_truck"]) : [];
+const accounts = tab === "instagram" ? await listTargets(["instagram_account"]) : [];
+const queries = tab === "phrases" ? await listQueries(channel) : [];
+const shown = area ? queries.filter((x) => x.area === area) : queries;
+const areasUsed = AREAS.filter((a) => queries.some((x) => x.area === a.id));
+const info = CHANNELS.find((c) => c.id === channel)!;
+const host = (url: string) => url.replace(/^https?:\/\/(www\.)?/, "").replace(/\/$/, "");
+const TABS = [["sites", "Websites and calendars"], ["phrases", "Search phrases"], ["instagram", "Instagram accounts"], ["social", "Facebook, LinkedIn, TikTok"]] as const;
+const phrasesHref = (c: string, a = "") => `/finder/lists?tab=phrases&channel=${c}${a ? `&area=${a}` : ""}`;
+---
+
+<App title="What we watch" nav="finder">
+  <header class="head">
+    <div class="titles">
+      <h1>Lead Finder</h1>
+      <p class="sub">What the automatic searches look at. Changes count from the next run</p>
+    </div>
+  </header>
+  <FinderTabs on="lists" posts={total} />
+  <nav class="pills" aria-label="Lists">
+    {TABS.map(([id, label]) => <a href={`/finder/lists${id === "sites" ? "" : `?tab=${id}`}`} aria-current={tab === id ? "page" : undefined}>{label}</a>)}
+  </nav>
+
+  {error && <p class="flash bad" role="alert">{error}</p>}
+  {flash && <p class="flash">{flash}</p>}
+
+  {tab === "sites" && (
+    <>
+      <form method="post" class="card form">
+        <input type="hidden" name="_action" value="add-target" />
+        <label class="field"><span>Website or calendar link</span><input type="text" name="value" inputmode="url" autocapitalize="none" placeholder="Paste the link" /></label>
+        <div class="grid2 stack-phone">
+          <label class="field"><span>Name</span><input type="text" name="name" autocapitalize="words" placeholder="e.g. Cranbury Day" /></label>
+          <label class="field"><span>What is it?</span>
+            <select name="kind">{SITE_KINDS.map((k) => <option value={k.id}>{k.label}</option>)}<option value="competitor_truck">Competitor food truck (name only)</option></select>
+          </label>
+        </div>
+        <div class="grid2 stack-phone">
+          <label class="field"><span>Area</span><select name="area"><option value="">Not set</option>{AREAS.map((a) => <option value={a.id}>{a.label}</option>)}</select></label>
+          <label class="field"><span>Kind of lead</span><select name="segment"><option value="other">Not set</option>{SEGMENTS.filter((s) => s.id !== "other").map((s) => <option value={s.id}>{s.label}</option>)}</select></label>
+        </div>
+        <button class="btn primary" type="submit">Add to the list</button>
+      </form>
+
+      <section class="section">
+        <h2>Websites and calendars <span class="count">{sites.filter((t) => t.active).length} watched</span></h2>
+        <div class="list">
+          {sites.map((t) => (
+            <div class:list={["watch", { off: !t.active }]} id={`r-${t.id}`}>
+              <div class="grow">
+                <a class="t" href={t.value} target="_blank" rel="noopener noreferrer">{t.name}</a>
+                <p class="s">{[siteKindLabel(t.kind), areaLabel(t.area), host(t.value)].filter(Boolean).join(" · ")}</p>
+                <p class="s">
+                  {t.last_status === "restricted" && <span class="chip soon">Blocked by site</span>}
+                  {t.last_status === "failed" && <span class="chip hot">Didn't load</span>}
+                  {t.last_checked_at ? `Checked ${fmtDate(t.last_checked_at)}${t.last_note ? `: ${t.last_note}` : ""}` : "Not checked yet"}
+                </p>
+              </div>
+              <div class="end">
+                <form method="post"><input type="hidden" name="_action" value="target" /><input type="hidden" name="id" value={t.id} /><input type="hidden" name="on" value={t.active ? "0" : "1"} />
+                  <button class="toggle" type="submit" role="switch" aria-checked={t.active ? "true" : "false"} aria-label={`Watch ${t.name}`}><span class="track" aria-hidden="true"></span></button></form>
+                <form method="post" data-confirm={`Remove ${t.name} from the list?`}><input type="hidden" name="_action" value="remove-target" /><input type="hidden" name="id" value={t.id} />
+                  <button class="iconbtn plain" type="submit" aria-label={`Remove ${t.name}`}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" /></svg></button></form>
+              </div>
+            </div>
+          ))}
+        </div>
+      </section>
+
+      <section class="section">
+        <h2>Competitor food trucks <span class="count">{trucks.length}</span></h2>
+        <p class="muted" style="margin-bottom:9px">When a venue's calendar names one of these trucks, the venue becomes a lead: it already books food trucks.</p>
+        <div class="list">
+          {trucks.map((t) => (
+            <div class:list={["watch", { off: !t.active }]} id={`r-${t.id}`}>
+              <div class="grow"><p class="t">{t.notes ? <a href={t.notes} target="_blank" rel="noopener noreferrer">{t.name}</a> : t.name}</p></div>
+              <div class="end">
+                <form method="post"><input type="hidden" name="_action" value="target" /><input type="hidden" name="id" value={t.id} /><input type="hidden" name="on" value={t.active ? "0" : "1"} />
+                  <button class="toggle" type="submit" role="switch" aria-checked={t.active ? "true" : "false"} aria-label={`Watch for ${t.name}`}><span class="track" aria-hidden="true"></span></button></form>
+                <form method="post" data-confirm={`Remove ${t.name} from the list?`}><input type="hidden" name="_action" value="remove-target" /><input type="hidden" name="id" value={t.id} />
+                  <button class="iconbtn plain" type="submit" aria-label={`Remove ${t.name}`}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" /></svg></button></form>
+              </div>
+            </div>
+          ))}
+        </div>
+      </section>
+    </>
+  )}
+
+  {tab === "phrases" && (
+    <>
+      <nav class="pills" aria-label="Where it searches">
+        {CHANNELS.map((c) => <a href={phrasesHref(c.id)} aria-current={c.id === channel ? "page" : undefined}>{c.label}</a>)}
+      </nav>
+      <form method="post" class="card form" action={phrasesHref(channel, area)}>
+        <input type="hidden" name="_action" value="add-query" />
+        <div class="grid2 stack-phone">
+          <label class="field"><span>New {info.label} search</span><input type="text" name="phrase" required minlength="3" maxlength="120" placeholder={`e.g. ${info.example}`} /></label>
+          <label class="field"><span>Area</span><select name="area"><option value="">As typed</option>{AREAS.map((a) => <option value={a.id} selected={a.id === area}>{a.label}</option>)}</select></label>
+        </div>
+        <button class="btn primary" type="submit">Add search</button>
+      </form>
+      <section class="section">
+        <h2>{info.label} searches <span class="count">{queries.filter((x) => x.active).length} of {queries.length} on</span></h2>
+        {areasUsed.length > 1 && (
+          <nav class="pills" aria-label="Area">
+            <a href={phrasesHref(channel)} aria-current={!area ? "page" : undefined}>All areas</a>
+            {areasUsed.map((a) => <a href={phrasesHref(channel, a.id)} aria-current={a.id === area ? "page" : undefined}>{a.label} <span class="n">{queries.filter((x) => x.area === a.id).length}</span></a>)}
+          </nav>
+        )}
+        <div class="list">
+          {shown.map((x) => (
+            <div class:list={["watch", { off: !x.active }]} id={`r-${x.id}`}>
+              <div class="grow">
+                <p class="t">{x.label ?? x.query_text}</p>
+                <p class="s">{[areaLabel(x.area), x.last_run_at ? `Searched ${fmtDate(x.last_run_at)}` : "Not searched from here yet"].filter(Boolean).join(" · ")}</p>
+              </div>
+              <div class="end">
+                <form method="post"><input type="hidden" name="_action" value="query" /><input type="hidden" name="id" value={x.id} /><input type="hidden" name="on" value={x.active ? "0" : "1"} />
+                  <button class="toggle" type="submit" role="switch" aria-checked={x.active ? "true" : "false"} aria-label={`Search for ${x.label ?? x.query_text}`}><span class="track" aria-hidden="true"></span></button></form>
+                {!x.label && (
+                  <form method="post" data-confirm={`Remove the search "${x.query_text}"?`}><input type="hidden" name="_action" value="remove-query" /><input type="hidden" name="id" value={x.id} />
+                    <button class="iconbtn plain" type="submit" aria-label={`Remove ${x.query_text}`}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" /></svg></button></form>
+                )}
+              </div>
+            </div>
+          ))}
+        </div>
+        <p class="muted" style="margin-top:10px">Each search uses one of the month's free searches. The ones that have waited longest go first.</p>
+      </section>
+    </>
+  )}
+
+  {tab === "instagram" && (
+    <>
+      <form method="post" class="card form">
+        <input type="hidden" name="_action" value="add-target" />
+        <input type="hidden" name="kind" value="instagram_account" />
+        <div class="grid2 stack-phone">
+          <label class="field"><span>Instagram account</span><input type="text" name="value" required autocapitalize="none" placeholder="@account or its link" /></label>
+          <label class="field"><span>What is it?</span><select name="segment">{IG_CATEGORIES.map((c) => <option value={c.id}>{c.label}</option>)}</select></label>
+        </div>
+        <button class="btn primary" type="submit">Add account</button>
+      </form>
+      <section class="section">
+        <h2>Watched Instagram accounts <span class="count">{accounts.filter((t) => t.active).length}</span></h2>
+        <div class="list">
+          {accounts.map((t) => (
+            <div class:list={["watch", { off: !t.active }]} id={`r-${t.id}`}>
+              <div class="grow">
+                <a class="t" href={`https://www.instagram.com/${t.value}/`} target="_blank" rel="noopener noreferrer">{t.name}</a>
+                <p class="s">{IG_CATEGORIES.find((c) => c.id === t.segment)?.label ?? "Food truck or other"}</p>
+              </div>
+              <div class="end">
+                <form method="post"><input type="hidden" name="_action" value="target" /><input type="hidden" name="id" value={t.id} /><input type="hidden" name="on" value={t.active ? "0" : "1"} />
+                  <button class="toggle" type="submit" role="switch" aria-checked={t.active ? "true" : "false"} aria-label={`Watch ${t.name}`}><span class="track" aria-hidden="true"></span></button></form>
+                <form method="post" data-confirm={`Remove ${t.name} from the list?`}><input type="hidden" name="_action" value="remove-target" /><input type="hidden" name="id" value={t.id} />
+                  <button class="iconbtn plain" type="submit" aria-label={`Remove ${t.name}`}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" /></svg></button></form>
+              </div>
+            </div>
+          ))}
+        </div>
+        <p class="muted" style="margin:10px 0">A new account also has to be saved as a creator in MediaDock on your Mac, so its posts get downloaded. The Monday reading picks up this list by itself.</p>
+        <a class="btn" href="/finder/targets.txt" download="targets.txt">Download targets.txt</a>
+      </section>
+    </>
+  )}
+
+  {tab === "social" && (
+    <div class="list">
+      <a class="rowlink" href="/facebook#list"><span><span class="t">Facebook groups and Pages</span><br /><span class="s">A Page marked Watching is searched every week</span></span></a>
+      <a class="rowlink" href="/linkedin"><span><span class="t">LinkedIn job titles</span><br /><span class="s">Who books or approves food vendors, by kind of lead</span></span></a>
+      <a class="rowlink" href="/tiktok"><span><span class="t">TikTok watch list</span><br /><span class="s">Accounts, hashtags and phrases</span></span></a>
+    </div>
+  )}
+</App>
+
+<script>
+  // On a phone the tabs scroll sideways: start with the chosen one in view.
+  for (const tab of document.querySelectorAll(".pills [aria-current]")) tab.scrollIntoView({ inline: "center", block: "nearest" });
+  for (const form of document.querySelectorAll<HTMLFormElement>("form[data-confirm]")) {
+    form.addEventListener("submit", (event) => { if (!confirm(form.dataset.confirm)) event.preventDefault(); });
+  }
+</script>

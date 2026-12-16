@@ -1,0 +1,192 @@
+---
+/** Lead Finder, Overview: what's finding leads, how it's going, and the buttons to run, schedule or pause it. */
+import FinderTabs from "../../components/FinderTabs.astro";
+import App from "../../layouts/App.astro";
+import { JOB_GROUPS, overview, setJobEnabled, setPaused, startJob, statusPill, type Job } from "../../lib/finder";
+import { handleUrl } from "../../lib/tiktok";
+import { fmtWhen } from "../../lib/util";
+
+const user = Astro.locals.user;
+let error = "";
+if (Astro.request.method === "POST") {
+  const form = await Astro.request.formData();
+  const action = form.get("_action");
+  const job = String(form.get("job") ?? "");
+  if (action === "pause") await setPaused(form.get("paused") === "1", user.id);
+  else if (action === "weekly") await setJobEnabled(job, form.get("on") === "1", user.id);
+  else if (action === "run") {
+    const result = await startJob(job, user.id, form.get("scope") === "all" ? "all" : undefined);
+    if (!result.ok) error = result.message;
+    else return Astro.redirect(`/finder?started=1#${job}`, 303);
+  }
+  if (!error) return Astro.redirect(job ? `/finder#${job}` : "/finder", 303);
+}
+
+const o = await overview();
+const paused = o.settings.paused;
+const running = o.jobs.some((j) => j.last_status === "requested" || j.last_status === "running");
+const busy = (j: Job) => j.last_status === "requested" || j.last_status === "running";
+const n = (x: number) => x.toLocaleString("en-US");
+const many = (x: number, one: string, more = `${one}s`) => `${n(x)} ${x === 1 ? one : more}`;
+const q = (channel: string) => many(o.queries[channel] ?? 0, "search", "searches");
+
+/** What a card adds: how much is on its list, and where to change it. */
+const extra: Record<string, { note?: string; links: { href: string; label: string }[] }> = {
+  "eventeny-sweep": { links: [] },
+  "web-sites": { note: `${many(o.sites, "site")} on the list`, links: [{ href: "/finder/lists", label: "Edit list" }] },
+  "google-events": { note: `${q("google_events")} on the list`, links: [{ href: "/finder/lists?tab=phrases&channel=google_events", label: "Edit searches" }] },
+  "fb-search": { note: `${q("facebook")} on the list, a share of them each week`, links: [{ href: "/finder/lists?tab=phrases&channel=facebook", label: "Edit searches" }, { href: "/facebook", label: "Facebook board" }] },
+  "li-search": { note: `${q("linkedin")} on the list, plus job titles near home`, links: [{ href: "/finder/lists?tab=phrases&channel=linkedin", label: "Edit searches" }, { href: "/linkedin", label: "LinkedIn board" }] },
+  "tt-search": { note: `${q("tiktok")} on the list`, links: [{ href: "/finder/lists?tab=phrases&channel=tiktok", label: "Edit searches" }, { href: "/tiktok", label: "TikTok board" }] },
+  "refine-new": { note: `${many(o.toResearch, "lead")} waiting`, links: [] },
+  "li-refine": { note: `${many(o.toLookUp, "lead")} waiting`, links: [] },
+};
+const waiting: Record<string, number> = { "refine-new": o.toResearch, "li-refine": o.toLookUp };
+const runLabel: Record<string, string> = { "refine-new": "Research new leads", "li-refine": "Find decision-makers" };
+const mac = o.jobs.filter((j) => j.group_name === "mac");
+const stale = (j: Job) => j.last_run_at !== null && Date.now() - Date.parse(j.last_run_at) > 8 * 86_400_000;
+const quotas = [...o.usage, ...(o.ai ? [{ id: "ai", label: "AI reading", used: o.ai.used as number | null, cap: o.ai.cap }] : [])];
+const tiktokLinks = o.tiktokHandles.map(handleUrl).join("\n");
+---
+
+<App title="Lead Finder" nav="finder">
+  {running && <meta http-equiv="refresh" content="30" />}
+  <header class="head">
+    <div class="titles">
+      <h1>Lead Finder</h1>
+      <p class="sub">Where new leads come from</p>
+    </div>
+  </header>
+  <FinderTabs on="overview" posts={o.posts} />
+
+  {error && <p class="flash bad" role="alert">{error}</p>}
+  {!error && Astro.url.searchParams.get("started") && running && <p class="flash">Started. This page refreshes by itself until it's finished.</p>}
+
+  <form method="post" class:list={["card", "master", { off: paused }]}>
+    <input type="hidden" name="_action" value="pause" />
+    <input type="hidden" name="paused" value={paused ? "0" : "1"} />
+    <div class="grow">
+      <p class="state">{paused ? "Everything is paused" : "Automatic lead finding is on"}</p>
+      <p class="muted">{paused ? "No automatic searches, research or emails will run." : "Found leads only fill empty fields. They never overwrite what you typed."}</p>
+    </div>
+    <button class:list={["btn", paused ? "primary" : "danger"]} type="submit">{paused ? "Turn back on" : "Pause all lead finding"}</button>
+  </form>
+
+  <div class="tiles">
+    <a href="/pipeline?unseen=1"><b>{n(o.newThisWeek)}</b><span class="what">New leads</span><span class="more">Last 7 days · {n(o.unseen)} not opened</span></a>
+    <a href="/finder/review"><b>{n(o.posts)}</b><span class="what">Posts waiting for you</span><span class="more">Found on Facebook and LinkedIn</span></a>
+    <a href="#research"><b>{n(o.toResearch)}</b><span class="what">Leads needing research</span><span class="more">{n(o.toLookUp)} need a decision-maker</span></a>
+    <div>
+      <span class="what" style="margin-top:0">Free monthly searches</span>
+      {quotas.map((u) => {
+        const share = u.used === null ? 0 : Math.min(100, Math.round((u.used / Math.max(1, u.cap)) * 100));
+        return (
+          <div class="quota">
+            <div class="line"><span>{u.label}</span><span>{u.used === null ? "No report yet" : `${n(u.used)} / ${n(u.cap)}`}</span></div>
+            <div class:list={["bar", { high: share >= 80 && share < 100, full: share >= 100 }]}><i style={`width:${share}%`}></i></div>
+          </div>
+        );
+      })}
+      <span class="more" style="margin-top:6px">Resets on the 1st</span>
+    </div>
+  </div>
+
+  {JOB_GROUPS.map((group) => (
+    <section class="section" id={group.id}>
+      <h2>{group.title}</h2>
+      <div class="stack jobs">
+        {o.jobs.filter((j) => j.group_name === group.id).map((j) => {
+          const pill = statusPill(j.last_status);
+          const x = extra[j.id] ?? { links: [] };
+          const nothing = j.id in waiting && !waiting[j.id];
+          return (
+            <div class="card job" id={j.id}>
+              <div class="top"><h3>{j.label}</h3><span class:list={["chip", pill.tone]}>{pill.label}</span></div>
+              <p class="s">{j.description}</p>
+              {x.note && <p class="s"><b>{x.note}</b></p>}
+              <p class="s">
+                {j.last_run_at ? <>Last run {fmtWhen(j.last_run_at)}{!busy(j) && !j.last_error && j.last_summary ? <> · {j.last_summary}</> : null}</> : "Hasn't run from here yet"}
+              </p>
+              {j.last_error && !busy(j) && <p class:list={["problem", { soft: j.last_status !== "failed" }]}>{j.last_error} <a href="/finder/history">See details</a></p>}
+              <div class="acts">
+                <form method="post">
+                  <input type="hidden" name="_action" value="run" />
+                  <input type="hidden" name="job" value={j.id} />
+                  <button class:list={["btn", "small", { primary: j.id in waiting }]} type="submit" disabled={busy(j) || paused || nothing}>{busy(j) ? "Running…" : runLabel[j.id] ?? "Run now"}</button>
+                </form>
+                <form method="post">
+                  <input type="hidden" name="_action" value="weekly" />
+                  <input type="hidden" name="job" value={j.id} />
+                  <input type="hidden" name="on" value={j.enabled ? "0" : "1"} />
+                  <button class="toggle" type="submit" role="switch" aria-checked={j.enabled ? "true" : "false"} aria-label={`${j.label}: run every week`}>
+                    <span class="track" aria-hidden="true"></span>
+                    <span>{j.enabled ? `Weekly, ${j.schedule_label}` : "Weekly run is off"}</span>
+                  </button>
+                </form>
+              </div>
+              {x.links.length > 0 && <div class="acts">{x.links.map((l) => <a class="textlink" href={l.href}>{l.label}</a>)}</div>}
+              {j.id === "refine-new" && (
+                <details>
+                  <summary>Research every lead again</summary>
+                  <form method="post" class="form">
+                    <input type="hidden" name="_action" value="run" />
+                    <input type="hidden" name="job" value={j.id} />
+                    <input type="hidden" name="scope" value="all" />
+                    <p class="s">Takes longer and uses more searches. Useful a few months on, when events post new dates.</p>
+                    <div><button class="btn small" type="submit" disabled={busy(j) || paused}>Research all open leads</button></div>
+                  </form>
+                </details>
+              )}
+            </div>
+          );
+        })}
+      </div>
+    </section>
+  ))}
+
+  <section class="section" id="mac">
+    <h2>On your Mac</h2>
+    <div class="stack jobs">
+      {mac.map((j) => {
+        const pill = stale(j) ? { label: "No sync this week", tone: "soon" } : statusPill(j.last_status === "ready" ? "ready" : j.last_status);
+        return (
+          <div class="card job" id={j.id}>
+            <div class="top"><h3>{j.label}</h3><span class:list={["chip", j.last_run_at ? pill.tone : ""]}>{j.last_run_at ? pill.label : "Waiting for first report"}</span></div>
+            <p class="s">{j.description} Runs {j.schedule_label}.</p>
+            <p class="s">{j.last_run_at ? <>Synced {fmtWhen(j.last_run_at)}{j.last_summary ? <> · {j.last_summary}</> : null}</> : "The first report shows here after the next Monday run."}</p>
+            {stale(j) && <p class="problem soft">Nothing has come in for over a week. Make sure your Mac is awake Saturday at 10 AM (MediaDock) and Monday at 9 AM (Claude).</p>}
+            {j.last_error && <p class="problem">{j.last_error}</p>}
+            {j.id === "mac-instagram" ? (
+              <div class="acts">
+                <a class="btn small" href="/finder/targets.txt" download="targets.txt">Download Instagram list</a>
+                <a class="textlink" href="/finder/lists?tab=instagram">Edit accounts</a>
+              </div>
+            ) : (
+              <>
+                {o.tiktokWaiting > 0 && <p class="s"><b>{many(o.tiktokWaiting, "account")}</b> still to add to MediaDock</p>}
+                <div class="acts">
+                  <button class="btn small" type="button" id="copy-tiktok" data-links={tiktokLinks} disabled={!tiktokLinks}>Copy TikTok accounts for MediaDock</button>
+                  <a class="textlink" href="/tiktok">Edit accounts</a>
+                </div>
+              </>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  </section>
+</App>
+
+<script>
+  const button = document.querySelector<HTMLButtonElement>("#copy-tiktok");
+  button?.addEventListener("click", async () => {
+    const label = button.textContent;
+    try {
+      await navigator.clipboard.writeText(button.dataset.links ?? "");
+      button.textContent = "Copied. Paste into MediaDock's Batch links";
+    } catch {
+      button.textContent = "Couldn't copy. Try again";
+    }
+    setTimeout(() => (button.textContent = label), 4000);
+  });
+</script>

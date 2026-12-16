@@ -100,7 +100,8 @@ const toAdd = rows.filter((r) => r.kind === "account" && r.active && !r.in_media
 const priorityClass = (p: string) => (p === "Very high" ? "hot" : p === "High" ? "soon" : "");
 ---
 
-<App title="TikTok" nav="tiktok">
+<App title="TikTok" nav="finder">
+  <a class="back" href="/finder/review">‹ Lead Finder</a>
   <header class="head">
     <div class="titles">
       <h1>TikTok</h1>
